@@ -1,4 +1,6 @@
 import { authorize, redeem, revoke, setPush } from './auth';
+import { companion, setupAlerts } from './companion';
+import { testTarget } from './push';
 import { terminalOutput } from './herdr';
 import { serveImage } from './images';
 import { monitor, watch } from './notifications';
@@ -48,13 +50,15 @@ async function handle(request: Request) {
     revoke();
     return Response.json({ ok: true });
   }
+  if (pathname === '/alerts/setup') return setupAlerts(device);
   if (pathname === '/alerts') {
     const body = await request.json() as { push?: unknown } | null;
     const push = body?.push;
     if (push !== null && (typeof push !== 'string' || !/^(Expo|Exponent)PushToken\[[\w-]+\]$/.test(push))) {
       return problem(400, 'Invalid push registration.');
     }
-    setPush(device, push ?? undefined);
+    if (typeof push === 'string') return testTarget(device, push, true);
+    setPush(device);
     return Response.json({ ok: true });
   }
   if (pathname === '/transcribe') {
@@ -91,15 +95,18 @@ Bun.serve({
   development: false,
   async fetch(request) {
     const origin = request.headers.get('Origin');
-    if (origin && origin !== preview) return problem(403, 'Origin not allowed.');
+    const path = new URL(request.url).pathname;
+    const alertsPage = path.startsWith('/alerts/') && path !== '/alerts/setup';
+    if (!alertsPage && origin && origin !== preview) return problem(403, 'Origin not allowed.');
     let response: Response;
     try {
-      response = request.method === 'OPTIONS' ? new Response(null, { status: 204 }) : await handle(request);
+      response = alertsPage ? await companion(request, path) :
+        request.method === 'OPTIONS' ? new Response(null, { status: 204 }) : await handle(request);
     } catch (error) {
       response = error instanceof SyntaxError ? problem(400, 'Invalid request.') : problem(500, 'Workstation request failed.');
     }
     response.headers.set('Cache-Control', 'no-store');
-    if (origin === preview) {
+    if (!alertsPage && origin === preview) {
       response.headers.set('Access-Control-Allow-Origin', preview);
       response.headers.set('Access-Control-Allow-Methods', 'GET, POST');
       response.headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type, If-None-Match');

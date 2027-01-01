@@ -16,7 +16,7 @@ interface Terminal {
   address: string; name: string | null; agent: string; state: string; cwd: string;
 }
 interface Detail extends Terminal {
-  cols: number; rows: number;
+  cols: number; rows: number; turn?: number;
   foreground?: { pid: number; name: string; argv: string[]; cwd: string };
   title: string | null; created_ms: number; labels: Record<string, string>;
   status?: { app?: string; state: string; msg?: string };
@@ -114,7 +114,7 @@ async function inspect(address: string, owners: Map<string, string>): Promise<Ag
     cols: detail.cols, rows: detail.rows,
     session: {
       id: identity(address, `${detail.created_ms}:${fg.pid}`, sessionId),
-      terminal: address, profile, project: basename(cwd), title: title || detail.name || 'Untitled session',
+      terminal: address, turn: detail.turn, profile, project: basename(cwd), title: title || detail.name || 'Untitled session',
       busy: detail.status.state === 'working', blocked: detail.status.state === 'blocked',
       error: detail.status.state === 'error' ? 'OMP reported an error. Check the session.' : undefined,
     },

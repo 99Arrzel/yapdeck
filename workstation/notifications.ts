@@ -1,42 +1,52 @@
-import { phone, setPush } from './auth';
+import { ActivityTracker, type Activity } from './activity';
+import { destination, phone, setPush, type Phone } from './auth';
+import { deliver } from './push';
 import { sessions } from './sessions';
+import type { Session } from '../shared';
 
-async function notify(id: string, failed: boolean) {
-  const device = phone();
-  if (!device?.push) return;
-  const response = await fetch('https://exp.host/--/api/v2/push/send', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      to: device.push, title: 'YapDeck', sound: 'default', data: { id },
-      body: failed ? 'Check your agent session.' : 'Your agent is ready for review.',
-    }), signal: AbortSignal.timeout(10_000),
-  });
-  const { data } = await response.json() as { data?: { status: string; details?: { error?: string } } };
-  if (data?.details?.error === 'DeviceNotRegistered') setPush(device);
-  if (data?.status !== 'ok') throw new Error('Push was not accepted by Expo.');
+const messages: Record<Activity, string> = {
+  started: 'Started working.', completed: 'Finished. Ready for review.', failed: 'Reported an error.',
+  blocked: 'Waiting for your input.', stopped: 'Session disappeared while working.',
+};
+
+// No prompts, replies, filenames or error details on the lock screen.
+function notification(session: Session, event: Activity) {
+  const label = [session.profile || 'Personal', session.terminal].filter(Boolean).join(' · ');
+  return { title: `YapDeck · ${label}`, body: messages[event], id: event === 'stopped' ? undefined : session.id };
 }
 
-// Runs independently of phone polling, including while iOS suspends the UI.
-const working = new Set<string>();
+let previous: Phone | undefined;
+let activity = new ActivityTracker();
+function tracker(device?: Phone) {
+  if (previous?.digest !== device?.digest || destination(previous?.push) !== destination(device?.push)) {
+    activity = new ActivityTracker();
+    previous = device;
+  }
+  return activity;
+}
+
 export function watch(id: string) {
-  if (phone()?.push) working.add(id);
+  const device = phone();
+  if (device?.push) tracker(device).watch(id);
 }
 
+// Continue on Linux when iOS suspends the UI. A missed scan is not a session exit.
 export async function monitor() {
   try {
-    if (!phone()?.push) {
-      working.clear();
-      return;
-    }
+    const device = phone();
+    const current = tracker(device);
+    if (!device?.push) return;
     const snapshot = await sessions();
-    for (const session of snapshot.sessions) {
-      if (session.busy) working.add(session.id);
-      else if (working.delete(session.id)) {
-        void notify(session.id, !!session.error).catch(() => console.warn('Could not send completion notification.'));
-      }
+    const active = phone();
+    if (device.digest !== active?.digest || destination(device.push) !== destination(active.push)) return;
+    for (const { session, event } of current.update(snapshot.sessions)) {
+      void deliver(device.push, notification(session, event)).then(result => {
+        if (result === 'expired') setPush(device);
+      }).catch(() => console.warn('Could not deliver an agent alert.'));
     }
-    for (const id of working) if (!snapshot.sessions.some(s => s.id === id)) working.delete(id);
+  } catch {
+    console.warn('Could not check agent status for notifications.');
   } finally {
-    setTimeout(monitor, 3000);
+    setTimeout(monitor, 2500);
   }
 }

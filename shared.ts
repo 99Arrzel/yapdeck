@@ -23,6 +23,7 @@ export type Session = {
   tab?: string;
   profile?: string;
   terminal?: string;
+  turn?: number;
   blocked?: boolean;
   active?: boolean;
 };

@@ -124,6 +124,9 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
   const launchDelayed = openingNew && delayed === selected;
   useEffect(() => { if (current) setLast(current); }, [current]);
   useEffect(() => {
+    if (state?.push) setNotice('Agent alerts on for starts, finishes, errors and requests for input.');
+  }, [state?.push]);
+  useEffect(() => {
     // A pane can also be closed from the desktop. Don't discard an in-flight recording.
     if (!state || offline || locked || options || !selected || last?.id !== selected || summary) return;
     select(undefined);
@@ -192,8 +195,7 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
     setAlertsBusy(true);
     setNotice('');
     try {
-      await changeAlerts(device, !state?.push);
-      setNotice(state?.push ? 'Reply alerts off.' : 'Reply alerts on.');
+      setNotice(await changeAlerts(device, !state?.push));
       refresh();
     } catch (e) {
       setNotice((e as Error).message);
@@ -227,7 +229,8 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
         <Pressable accessibilityRole="button" accessibilityLabel="Settings" style={s.iconButton} onPress={() => setSettings(true)}>
           <Settings color={color.white} size={21} />
         </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel={state?.push ? 'Disable reply alerts' : 'Enable reply alerts'}
+        <Pressable accessibilityRole="button" accessibilityLabel={state?.push ? 'Disable agent alerts' : 'Enable agent alerts'}
+          accessibilityHint="Get notified when an agent starts, finishes, fails or needs input."
           style={s.iconButton} disabled={alertsBusy || unpairing || !!offline || !state} onPress={toggleAlerts}>
           {alertsBusy ? <ActivityIndicator color={color.lime} /> : state?.push ? <BellRing size={20} color={color.lime} /> : <Bell size={20} color={color.white} />}
         </Pressable>
