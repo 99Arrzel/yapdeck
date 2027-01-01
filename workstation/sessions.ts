@@ -59,8 +59,8 @@ export async function sessions(selected?: string | null) {
       cwd = workspace ?? cwd;
     }
   }));
-  if (active && (!thread?.model || !thread.context || !thread.subagents)) {
-    const { messages, usedTokens, subagents, ...settings } = active.journal ? await readJournal(active.journal) : { messages: [] };
+  if (active && (!thread?.model || !thread.context || !thread.subagents || thread.compactions === undefined)) {
+    const { messages, usedTokens, subagents, ...settings } = active.journal ? await readJournal(active.journal) : { messages: [], compactions: 0 };
     thread = { ...active.session, messages, ...settings, ...thread };
     thread.subagents ??= subagents ?? { running: 0, total: 0 };
     let contextPercent: number | undefined;

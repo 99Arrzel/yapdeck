@@ -47,13 +47,18 @@ test('context is the latest valid turn, drops after compaction, and follows the 
       { type: 'compaction', id: 'd', parentId: 'c', tokensBefore: 1440, tokensAfter: 350 },
       { type: 'model_usage', id: 'e', parentId: 'a', activeLeafId: 'd', usage: { totalTokens: 20000 } },
     );
-    expect((await readJournal(path)).usedTokens).toBe(350);
+    expect(await readJournal(path)).toMatchObject({ usedTokens: 350, compactions: 1 });
     await append(assistant('f', 'd', { usage: { contextTokens: 528, totalTokens: 800 } }));
     expect((await readJournal(path)).usedTokens).toBe(528);
-    await append({ type: 'reset_boundary', id: 'g', parentId: 'f' });
-    expect((await readJournal(path)).usedTokens).toBeUndefined();
+    await append(
+      { type: 'compaction', id: 'f2', parentId: 'f', tokensAfter: 180 },
+      { type: 'reset_boundary', id: 'g', parentId: 'f2' },
+    );
+    const cleared = await readJournal(path);
+    expect(cleared.usedTokens).toBeUndefined();
+    expect(cleared.compactions).toBe(2);
     await append({ type: 'thinking_level_change', id: 'h', parentId: 'a', thinkingLevel: 'low' });
-    expect((await readJournal(path)).usedTokens).toBe(900);
+    expect(await readJournal(path)).toMatchObject({ usedTokens: 900, compactions: 0 });
   } finally {
     await rm(dir, { recursive: true });
   }

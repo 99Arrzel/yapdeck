@@ -281,7 +281,7 @@ export function Voice({ device, thread, offline, blocked, refresh, lock, command
     </View>}
     {!!slash && !attachments && <CommandPreview device={device} session={thread.id} text={slash}
       select={preview} literal={() => setLiteral(true)} />}
-    {!active && <ContextMeter context={thread.context} subagents={thread.subagents} />}
+    {!active && <ContextMeter context={thread.context} compactions={thread.compactions} subagents={thread.subagents} />}
     <View style={[styles.compose, active && styles.hidden]}>
       <View style={styles.bubble}>
         <Button label="Add photos" expanded={attachments} disabled={!canAttach} onPress={() => setAttachments(open => !open)}>

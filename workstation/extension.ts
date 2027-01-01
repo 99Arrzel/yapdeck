@@ -116,26 +116,32 @@ function currentModel(pi: ExtensionAPI, ctx: Context): ModelState {
   return { model: model && `${model.provider}/${model.id}`, effort: level };
 }
 
-function* branchTasks(manager: Context['sessionManager']) {
-  let id = manager.getLeafId();
-  while (id !== null) {
-    const entry = manager.getEntry(id);
-    if (!entry || entry.type === 'reset_boundary') break;
-    const batch = taskBatch(entry);
-    if (batch) yield batch;
-    id = entry.parentId;
+function branchActivity(ctx: Context) {
+  const manager = ctx.sessionManager;
+  let compactions = 0;
+  function* batches() {
+    let id = manager.getLeafId();
+    let beforeClear = false;
+    while (id !== null) {
+      const entry = manager.getEntry(id);
+      if (!entry) break;
+      id = entry.parentId;
+      // The status line counts the full branch, but /clear retires old jobs.
+      if (entry.type === 'compaction') compactions++;
+      if (entry.type === 'reset_boundary') beforeClear = true;
+      if (beforeClear) continue;
+      const batch = taskBatch(entry);
+      if (batch) yield batch;
+    }
   }
-}
 
-function subagents(ctx: Context) {
   const jobs = ctx.getAsyncJobSnapshot()?.running;
-  const batches = branchTasks(ctx.sessionManager);
-  if (!jobs) return subagentCounts(batches);
-  const live = new Set<string>();
-  for (const job of jobs) {
+  const live = jobs && new Set<string>();
+  if (jobs && live) for (const job of jobs) {
     if (job.type === 'task' || job.agentId) live.add(job.agentId ?? job.id);
   }
-  return subagentCounts(batches, live);
+  const subagents = subagentCounts(batches(), live);
+  return { subagents, compactions };
 }
 
 function threadMessages(session: LiveSession): Message[] {
@@ -221,7 +227,7 @@ export default function yapDeck(pi: ExtensionAPI): void {
           };
           return Response.json({
             ...info, ...currentModel(pi, ctx), workspace: ctx.sessionManager.getCwd(),
-            messages: threadMessages(session), context, subagents: subagents(ctx),
+            messages: threadMessages(session), context, ...branchActivity(ctx),
           });
         }
         case '/commands': {

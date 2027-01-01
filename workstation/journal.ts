@@ -28,10 +28,10 @@ type JournalEntry = TaskEntry & {
 
 type Visible = { message: Message; previous: Visible | undefined };
 type Tasks = { batch: Batch; previous?: Tasks };
-type Head = { visible?: Visible; settings: ModelState; usedTokens?: number; tasks?: Tasks };
+type Head = { visible?: Visible; settings: ModelState; usedTokens?: number; compactions: number; tasks?: Tasks };
 type Branches = Map<string, Head>;
-type Journal = ModelState & { messages: Message[]; usedTokens?: number; subagents?: Subagents };
-const empty: Head = { settings: {} };
+type Journal = ModelState & { messages: Message[]; usedTokens?: number; compactions: number; subagents?: Subagents };
+const empty: Head = { settings: {}, compactions: 0 };
 type CachedJournal = {
   stat: Stats;
   offset: number;
@@ -93,8 +93,9 @@ function projectLine(line: Buffer, branches: Branches, leaf: Head, complete: boo
   // A branch restores its own model/effort. A reset clears messages, not settings.
   let head = entry.parentId === null ? empty : branches.get(entry.parentId) ?? empty;
   const { settings } = head;
-  if (entry.type === 'reset_boundary') head = { settings };
-  if (entry.type === 'compaction') head = { ...head, usedTokens: tokens(entry.tokensAfter) };
+  // OMP counts compactions on the entire active branch, including before /clear.
+  if (entry.type === 'reset_boundary') head = { settings, compactions: head.compactions };
+  if (entry.type === 'compaction') head = { ...head, usedTokens: tokens(entry.tokensAfter), compactions: head.compactions + 1 };
   const batch = taskBatch(entry);
   if (batch) head = { ...head, tasks: { batch, previous: head.tasks } };
   if (entry.type === 'model_change' && typeof entry.model === 'string') {
@@ -174,7 +175,8 @@ async function scan(file: FileHandle, size: number, prior: CachedJournal | undef
     visible = visible.previous;
   }
   return { offset, branches, leaf, snapshot: {
-    ...head.settings, messages: messages.reverse(), usedTokens: head.usedTokens, subagents: subagentCounts(batches(head.tasks)),
+    ...head.settings, messages: messages.reverse(), usedTokens: head.usedTokens,
+    compactions: head.compactions, subagents: subagentCounts(batches(head.tasks)),
   } };
 }
 
@@ -186,7 +188,7 @@ async function loadJournal(path: string): Promise<Journal> {
     file = await open(path, 'r');
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return { messages: [] };
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { messages: [], compactions: 0 };
     throw error;
   }
   try {

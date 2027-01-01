@@ -14,7 +14,7 @@ function Detail({ label, value }: { label: string; value: string }) {
   return <View style={s.between}><Text style={s.caption}>{label}</Text><Text style={[s.caption, styles.value]}>{value}</Text></View>;
 }
 
-export function ContextMeter({ context, subagents }: Pick<Thread, 'context' | 'subagents'>) {
+export function ContextMeter({ context, compactions, subagents }: Pick<Thread, 'context' | 'compactions' | 'subagents'>) {
   const [expanded, setExpanded] = useState(false);
   if (!context && !subagents) return null;
   const { usedTokens: used, contextWindow: limit, thresholdTokens: threshold, estimated } = context ?? {};
@@ -24,11 +24,11 @@ export function ContextMeter({ context, subagents }: Pick<Thread, 'context' | 's
   const tint = atThreshold ? color.red : color.lime;
   const usage = used === undefined ? '—' : `${estimated ? '~' : ''}${compact(used)}`;
   const boundary = threshold === null ? 'off' : threshold === undefined ? '—' : compact(threshold);
-  const agents = subagents && `${subagents.running}/${subagents.total}`;
   const label = [
     'Session context', used !== undefined && `${estimated ? 'about ' : ''}${used} tokens used`,
     limit && `${limit} token window`, threshold === null ? 'auto-compaction off' : threshold && `compacts at ${threshold}`,
-    subagents && `${subagents.running} of ${subagents.total} subagents running`,
+    compactions !== undefined && `${compactions} compactions`,
+    subagents && `${subagents.running} subagents active, ${subagents.total} used this session`,
   ].filter(Boolean).join(', ');
 
   return <View>
@@ -37,7 +37,8 @@ export function ContextMeter({ context, subagents }: Pick<Thread, 'context' | 's
       <Detail label="Context window" value={limit ? `${limit.toLocaleString()} tokens` : 'Not reported'} />
       <Detail label="Auto-compact at" value={threshold === null ? 'Off' : threshold?.toLocaleString() ?? 'Not reported'} />
       {threshold != null && used !== undefined && <Detail label="Until compaction" value={`${Math.max(0, threshold - used).toLocaleString()} tokens`} />}
-      {subagents && <Detail label="Subagents" value={`${subagents.running} running · ${subagents.total} total`} />}
+      {compactions !== undefined && <Detail label="Compactions" value={String(compactions)} />}
+      {subagents && <Detail label="Subagents" value={`${subagents.running} active · ${subagents.total} used`} />}
     </View>}
     <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ expanded }}
       accessibilityHint="Show or hide token and subagent details" onPress={() => setExpanded(value => !value)}
@@ -49,8 +50,8 @@ export function ContextMeter({ context, subagents }: Pick<Thread, 'context' | 's
         </Text>
         <Text style={s.caption}>Compact <Text style={styles.value}>{boundary}</Text></Text>
         <View style={styles.agents}>
-          {agents && <><Bot size={15} color={subagents.running ? color.lime : color.muted} />
-            <Text style={[s.caption, styles.value]}>{agents}</Text></>}
+          {subagents && <><Bot size={15} color={subagents.running ? color.lime : color.muted} />
+            <Text style={[s.caption, styles.value]}>{subagents.running} active</Text></>}
           {expanded ? <ChevronDown color={color.muted} size={14} /> : <ChevronUp color={color.muted} size={14} />}
         </View>
       </View>

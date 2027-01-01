@@ -70,6 +70,7 @@ export type Thread = Session & {
   messages: Message[];
   images?: Record<string, string>;
   context?: ContextUsage;
+  compactions?: number;
   subagents?: Subagents;
 };
 export type TerminalSpan = {
