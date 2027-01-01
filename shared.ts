@@ -19,7 +19,25 @@ export type Message = {
   photos?: string[];
 };
 
-export type Session = {
+export type ModelState = {
+  model?: string;
+  effort?: string;
+  effectiveEffort?: string;
+};
+export type ModelChoice = { selector: string; name: string; efforts: string[]; roles?: string[] };
+export type SlashCommand = { name: string; description: string; aliases?: string[]; hint?: string; subcommands?: string[] };
+export type CommandCatalog = { models: ModelChoice[]; commands: SlashCommand[] };
+export type CommandResult = { ok: true; interaction?: string; nextId?: string };
+
+// Giving these TUI commands arguments makes OMP treat them as chat prompts.
+const bareCommands = new Set([
+  'hotkeys', 'tools', 'context', 'extensions', 'agents', 'hub', 'branch', 'tree', 'temperature',
+  'top_k', 'settings', 'plan-review', 'new', 'fresh', 'clear', 'delete', 'retry', 'dirs', 'exit',
+  'restart', 'live', 'record', 'pause', 'forget-approvals', 'quit', 'trace', 'share', 'leave',
+]);
+export const acceptsArguments = (name: string) => !bareCommands.has(name);
+
+export type Session = ModelState & {
   id: string;
   project: string;
   title: string;

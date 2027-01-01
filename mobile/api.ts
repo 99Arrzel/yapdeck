@@ -1,6 +1,6 @@
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
-import type { AlertPreferences, Pairing, Session, Space, Thread } from '../shared';
+import type { AlertPreferences, CommandCatalog, Pairing, Session, Space, Thread } from '../shared';
 
 const storeKey = 'yapdeck.device';
 export type Snapshot = {
@@ -70,11 +70,21 @@ export async function request(device: Pairing, path: string, opts: RequestInit, 
   }
 }
 
+let catalog: { device: Pairing; id: string; expires: number; loading: Promise<CommandCatalog> } | undefined;
+
+export function loadCommands(device: Pairing, id: string): Promise<CommandCatalog> {
+  if (catalog?.device === device && catalog.id === id && catalog.expires > Date.now()) return catalog.loading;
+  const loading = request(device, `/sessions/${id}/commands`, {}).then(response => response.json() as Promise<CommandCatalog>);
+  catalog = { device, id, expires: Date.now() + 30_000, loading };
+  void loading.catch(() => { if (catalog?.loading === loading) catalog = undefined; });
+  return loading;
+}
+
 export async function post<T = { ok: boolean }>(device: Pairing, path: string, body?: object): Promise<T> {
   const response = await request(device, path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body ?? {}),
-  }, body && 'images' in body && body.images ? 90_000 : 9000);
+  }, body && 'images' in body && body.images ? 90_000 : path.endsWith('/command') ? 18_000 : 9000);
   return response.json();
 }

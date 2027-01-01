@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
 import { lstat, mkdir, open, readdir, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
-import type { Prompt, Session, Space, TerminalOutput } from '../shared';
+import type { ModelState, Prompt, Session, Space, TerminalOutput } from '../shared';
 import { socketDir, stateDir } from './paths';
 import { capture } from './screen';
 import { registerImages } from './images';
@@ -21,7 +21,8 @@ interface Detail extends Terminal {
   title: string | null; created_ms: number; labels: Record<string, string>;
   status?: { app?: string; state: string; msg?: string };
 }
-type Agent = {
+export type Agent = {
+  pid: number; untrusted: boolean;
   session: Session; journal?: string; socket?: string; pane?: string;
   cwd: string; status: string; activity?: string; cols: number; rows: number;
 };
@@ -110,6 +111,7 @@ async function inspect(address: string, owners: Map<string, string>): Promise<Ag
   const cwd = fg.cwd || detail.cwd;
   const title = detail.title?.replace(/^π\s*[:>]\s*/, '').replace(/^\p{Co}\s*/u, '').trim();
   return {
+    pid: fg.pid, untrusted: fg.argv.includes('--untrusted-project'),
     cwd, journal, socket: files.socket, status: detail.status.state, activity: detail.status.msg,
     cols: detail.cols, rows: detail.rows,
     session: {
@@ -210,6 +212,53 @@ export async function terminalOutput(id: string): Promise<TerminalOutput | undef
     const images = await registerImages(id, after.cwd, [screen.text]);
     return { ...screen, activity: after.activity, images };
   }
+}
+
+// An empty, unsaved OMP conversation can have no model_change record. Read only
+// the compact model segment of OMP's status bar, never a name from the transcript.
+const levels = new Map([
+  ['○', 'minimal'], ['◔', 'low'], ['◑', 'medium'], ['◒', 'high'], ['◕', 'xhigh'], ['◉', 'max'], ['∞', 'persistent'], ['⟳', 'auto'], ['⦸', 'off'],
+  ['󰪞', 'minimal'], ['󰪟', 'low'], ['󰪡', 'medium'], ['󰪣', 'high'], ['󰪥', 'xhigh'], ['', 'max'], ['󰛤', 'persistent'], ['', 'auto'], ['', 'off'],
+]);
+
+export async function composerModel(agent: Agent): Promise<ModelState> {
+  const frame = await command<{ text: string }>(['hc', 'read', agent.session.terminal!, '--json', '--lines', '0']);
+  const line = frame?.text.trimEnd().split('\n').slice(-6).findLast(row => row.includes('─') && /(?:| > )/.test(row));
+  if (!line) return {};
+  const segment = line.split(/|| > |▶/)[1]?.trim();
+  if (!segment) return {};
+  const [icon, ...words] = segment.split(/\s+/);
+  const effort = levels.get(icon);
+  if (!effort) return {};
+  const effectiveEffort = effort === 'auto' ? levels.get(words[0]) : undefined;
+  if (effectiveEffort) words.shift();
+  return { model: words.join(' '), effort, effectiveEffort };
+}
+
+export async function sendCommand(agent: Agent, text: string) {
+  const address = agent.session.terminal!;
+  const live = await inspect(address, new Map());
+  if (live?.session.id !== agent.session.id || live.pid !== agent.pid ||
+      !['idle', 'done', 'error'].includes(live.status)) return;
+  // hc decorates agent-to-agent messages with <hc> tags. OMP would then
+  // deliver the slash command to the model as an ordinary user prompt.
+  const { HC_TERMINAL_ID, HC_TERMINAL_SOCKET, HC_SCOPE, ...env } = process.env;
+  const guard = live.status === 'idle' ? ['--if', 'idle'] : [];
+  const proc = Bun.spawn(['hc', 'send', '--json', ...guard, '--', address, text], {
+    env, timeout: 8000, stdout: 'ignore', stderr: 'ignore',
+  });
+  if (await proc.exited) return;
+  const after = await inspect(address, socketOwners());
+  if (!after && (text === '/exit' || text === '/quit')) return 'closed';
+  return after;
+}
+
+export async function commandKey(agent: Agent, key: string) {
+  const address = agent.session.terminal!;
+  const live = await inspect(address, new Map());
+  if (live?.session.id !== agent.session.id || live.pid !== agent.pid || live.session.busy ||
+      live.session.turn !== agent.session.turn) return false;
+  return !!await command(['hc', 'keys', '--json', '--', address, key]);
 }
 
 export async function closeSession(agent: Agent) {

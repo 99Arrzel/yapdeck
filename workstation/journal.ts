@@ -1,35 +1,43 @@
 import type { Stats } from 'node:fs';
 import { open, type FileHandle } from 'node:fs/promises';
-import type { Message } from '../shared';
+import type { Message, ModelState } from '../shared';
 
 type JournalEntry = {
   id?: unknown;
   parentId?: unknown;
   type?: unknown;
   activeLeafId?: unknown;
+  model?: unknown;
+  thinkingLevel?: unknown;
+  configured?: unknown;
   message?: {
     role?: unknown;
     content?: unknown;
     timestamp?: unknown;
     synthetic?: unknown;
     attribution?: unknown;
+    provider?: unknown;
+    model?: unknown;
   };
 };
 
 type Visible = { message: Message; previous: Visible | undefined };
-type Branches = Map<string, Visible | undefined>;
+type Head = { visible?: Visible; settings: ModelState };
+type Branches = Map<string, Head>;
+type Journal = ModelState & { messages: Message[] };
+const empty: Head = { settings: {} };
 type CachedJournal = {
   stat: Stats;
   offset: number;
   anchor: Buffer;
   branches: Branches;
-  leaf: Visible | undefined;
-  messages: Message[];
+  leaf: Head;
+  snapshot: Journal;
 };
 
 const maxCachedJournals = 8;
 const cache = new Map<string, CachedJournal>();
-const pending = new Map<string, Promise<Message[]>>();
+const pending = new Map<string, Promise<Journal>>();
 
 function plainText(content: unknown): string {
   if (typeof content === 'string') return content;
@@ -43,7 +51,7 @@ function plainText(content: unknown): string {
   return text;
 }
 
-function projectLine(line: Buffer, branches: Branches, leaf: Visible | undefined, complete: boolean) {
+function projectLine(line: Buffer, branches: Branches, leaf: Head, complete: boolean): Head {
   let entry: JournalEntry | null;
   try {
     entry = JSON.parse(line.toString('utf8'));
@@ -53,23 +61,36 @@ function projectLine(line: Buffer, branches: Branches, leaf: Visible | undefined
   if (typeof entry?.id !== 'string' || typeof entry.type !== 'string' ||
       (entry.parentId !== null && typeof entry.parentId !== 'string')) return leaf;
 
-  // Index the visible history of each entry, including non-message branch points.
-  let visible = entry.type !== 'reset_boundary' && entry.parentId !== null
-    ? branches.get(entry.parentId) : undefined;
+  // A branch restores its own model/effort. A reset clears messages, not settings.
+  let head = entry.parentId === null ? empty : branches.get(entry.parentId) ?? empty;
+  const { settings } = head;
+  if (entry.type === 'reset_boundary') head = { settings };
+  if (entry.type === 'model_change' && typeof entry.model === 'string') {
+    head = { ...head, settings: { ...settings, model: entry.model } };
+  }
+  if (entry.type === 'thinking_level_change') {
+    const level = typeof entry.thinkingLevel === 'string' ? entry.thinkingLevel : undefined;
+    const auto = entry.configured === 'auto';
+    head = { ...head, settings: { model: settings.model, effort: auto ? 'auto' : level, effectiveEffort: auto ? level : undefined } };
+  }
   const message = entry.message;
   if (entry.type === 'message' && message && !message.synthetic && message.attribution !== 'agent') {
     const { role, timestamp } = message;
     if ((role === 'user' || role === 'assistant') && typeof timestamp === 'number') {
       const text = plainText(message.content);
-      if (text.trim()) visible = { message: { id: entry.id, role, text, time: timestamp }, previous: visible };
+      // Some inherited sessions have no explicit model_change until the next switch.
+      if (role === 'assistant' && !head.settings.model && typeof message.provider === 'string' && typeof message.model === 'string') {
+        head = { ...head, settings: { ...head.settings, model: `${message.provider}/${message.model}` } };
+      }
+      if (text.trim()) head = { settings: head.settings, visible: { message: { id: entry.id, role, text, time: timestamp }, previous: head.visible } };
     }
   }
-  if (complete) branches.set(entry.id, visible);
+  if (complete) branches.set(entry.id, head);
   // Detached usage records are attached to an older turn without moving the active leaf.
   if (entry.type === 'model_usage' && typeof entry.activeLeafId === 'string') {
-    return branches.get(entry.activeLeafId);
+    return branches.get(entry.activeLeafId) ?? leaf;
   }
-  return visible;
+  return head;
 }
 
 async function readAnchor(file: FileHandle, size: number) {
@@ -81,8 +102,8 @@ async function readAnchor(file: FileHandle, size: number) {
 }
 
 async function scan(file: FileHandle, size: number, prior: CachedJournal | undefined) {
-  const branches = prior?.branches ?? new Map<string, Visible | undefined>();
-  let leaf = prior?.leaf;
+  const branches = prior?.branches ?? new Map<string, Head>();
+  let leaf = prior?.leaf ?? empty;
   let offset = prior?.offset ?? 0;
   const fragments: Buffer[] = [];
   for (let position = offset; position < size;) {
@@ -109,16 +130,17 @@ async function scan(file: FileHandle, size: number, prior: CachedJournal | undef
   // A final record without a newline may be complete. Show it if valid, but
   // resume from its start on the next append so a split write cannot lose it.
   const tail = fragments.length > 1 ? Buffer.concat(fragments) : fragments[0];
-  let visible = tail ? projectLine(tail, branches, leaf, false) : leaf;
+  const head = tail ? projectLine(tail, branches, leaf, false) : leaf;
+  let visible = head.visible;
   const messages: Message[] = [];
   while (visible && messages.length < 40) {
     messages.push(visible.message);
     visible = visible.previous;
   }
-  return { offset, branches, leaf, messages: messages.reverse() };
+  return { offset, branches, leaf, snapshot: { ...head.settings, messages: messages.reverse() } };
 }
 
-async function loadJournal(path: string): Promise<Message[]> {
+async function loadJournal(path: string): Promise<Journal> {
   const prior = cache.get(path);
   cache.delete(path);
   let file: FileHandle;
@@ -126,7 +148,7 @@ async function loadJournal(path: string): Promise<Message[]> {
     file = await open(path, 'r');
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return [];
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { messages: [] };
     throw error;
   }
   try {
@@ -148,13 +170,13 @@ async function loadJournal(path: string): Promise<Message[]> {
       const oldest = cache.keys().next();
       if (!oldest.done) cache.delete(oldest.value);
     }
-    return next.messages;
+    return next.snapshot;
   } finally {
     await file.close();
   }
 }
 
-export async function readJournal(path: string): Promise<Message[]> {
+export async function readJournal(path: string): Promise<Journal> {
   const active = pending.get(path);
   if (active) return active;
   const loading = loadJournal(path);

@@ -1,9 +1,10 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { ActivityIndicator, Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { Camera, Check, ClipboardPaste, Images, Mic, Paperclip, Send, Square, Volume2, VolumeX, X } from 'lucide-react-native';
+import { Camera, Check, ClipboardPaste, Images, Mic, Paperclip, Send, Square, Terminal, Volume2, VolumeX, X } from 'lucide-react-native';
 import * as Speech from 'expo-speech';
 import { randomUUID } from 'expo-crypto';
 import { spokenText } from './reply';
+import { CommandPreview, type Invocation } from './CommandPreview';
 import { MAX_IMAGES, type Pairing, type Prompt, type Thread, type Upload } from '../shared';
 import { post } from './api';
 import { pasteImage, pickImages, prepareImages } from './composerImages';
@@ -12,6 +13,7 @@ import { Signal, color, s } from './ui';
 
 type Props = {
   device: Pairing; thread: Thread; offline: boolean; blocked: boolean; refresh: () => void; lock: (locked: boolean) => void;
+  commands: (initial?: Invocation, complete?: () => void) => void;
 };
 
 const emptyImages: Upload[] = [];
@@ -44,7 +46,8 @@ const Transcript = memo(function Transcript({ committed, partial }: { committed:
   </ScrollView>;
 });
 
-export function Voice({ device, thread, offline, blocked, refresh, lock }: Props) {
+export function Voice({ device, thread, offline, blocked, refresh, lock, commands }: Props) {
+  const [literal, setLiteral] = useState(false);
   const [draft, setDraft] = useState<Prompt>();
   const [pending, setPending] = useState('');
   const [error, setError] = useState('');
@@ -100,6 +103,12 @@ export function Voice({ device, thread, offline, blocked, refresh, lock }: Props
   const images = draft?.images ?? emptyImages;
   const previews = useMemo(() => images.map(image => ({ uri: `data:${image.mimeType};base64,${image.data}` })), [images]);
   const canSend = !!draft?.text.trim() || images.length > 0;
+  const slash = !literal && !busy && !draft?.dictated && !images.length && draft?.text.match(/^\/[\w.:-]*(?: +[^\r\n]*)?$/)?.[0];
+  const model = thread.model?.replace(/^[^/]+\//, '') || 'Model';
+  const effort = thread.effort === 'auto' && thread.effectiveEffort ? `auto · ${thread.effectiveEffort}` : thread.effort || 'Effort';
+  const tight = !!draft || thread.busy;
+  const preview = (initial?: Invocation) => commands(initial, () => updateDraft(null));
+  useEffect(() => { if (!draft?.text.startsWith('/')) setLiteral(false); }, [draft?.text]);
   const canAttach = !busy && images.length < MAX_IMAGES;
   useLayoutEffect(() => { lock(locked); }, [locked, lock]);
   useEffect(() => () => { void Speech.stop(); }, []);
@@ -204,7 +213,7 @@ export function Voice({ device, thread, offline, blocked, refresh, lock }: Props
       <ActivityIndicator size="small" color={color.lime} />
       <Text accessibilityLiveRegion="polite" style={s.caption}>{pending}</Text>
     </View>}
-    {!active && ((thread.busy && !blocked) || !!reply || reading || !!draft) && <View style={styles.tools}>
+    {!active && !slash && <View style={styles.tools}>
       {thread.busy && !blocked && <Pressable accessibilityRole="button" accessibilityLabel="Stop agent"
         disabled={offline || busy} onPress={() => deliver('stop')}
         style={({ pressed }) => [styles.tool, (offline || busy) && s.disabled, pressed && s.pressed]}>
@@ -214,12 +223,24 @@ export function Voice({ device, thread, offline, blocked, refresh, lock }: Props
         disabled={busy && !reading} onPress={read}
         style={({ pressed }) => [styles.tool, busy && !reading && s.disabled, pressed && s.pressed]}>
         {reading ? <VolumeX size={17} color={color.lime} /> : <Volume2 size={17} color={color.muted} />}
-        <Text style={s.caption}>{reading ? 'Stop reading' : 'Read aloud'}</Text>
+        {!tight && <Text style={s.caption}>{reading ? 'Stop reading' : 'Read aloud'}</Text>}
       </Pressable> : null}
+      <View style={styles.pills}>
+        <Pressable accessibilityRole="button" accessibilityLabel={`Change model, ${thread.model || 'not reported'}`}
+          disabled={busy} onPress={() => commands({ name: 'model', args: '' })}
+          style={({ pressed }) => [styles.tool, styles.model, pressed && s.pressed]}>
+          <Text style={[s.caption, styles.modelText]} numberOfLines={1} ellipsizeMode="middle">{model}</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel={`Change effort, ${effort}`}
+          disabled={busy} onPress={() => commands({ name: 'effort', args: '' })}
+          style={({ pressed }) => [styles.tool, pressed && s.pressed]}>
+          <Text style={[s.caption, styles.effort]} numberOfLines={1}>{effort}</Text>
+        </Pressable>
+      </View>
       {draft && <Pressable accessibilityRole="button" accessibilityLabel="Clear draft" disabled={busy}
         onPress={() => { if (!inFlight.current) { updateDraft(null); setError(''); setAttachments(false); } }}
-        style={({ pressed }) => [styles.tool, styles.clear, busy && s.disabled, pressed && s.pressed]}>
-        <X size={16} color={color.muted} /><Text style={s.caption}>Clear</Text>
+        style={({ pressed }) => [styles.tool, busy && s.disabled, pressed && s.pressed]}>
+        <X size={16} color={color.muted} />
       </Pressable>}
     </View>}
     {!active && !!images.length && <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false}
@@ -245,6 +266,8 @@ export function Voice({ device, thread, offline, blocked, refresh, lock }: Props
         <ClipboardPaste size={19} color={color.lime} /><Text style={s.body}>Paste image</Text>
       </Pressable>
     </View>}
+    {!!slash && !attachments && <CommandPreview device={device} session={thread.id} text={slash}
+      select={preview} literal={() => setLiteral(true)} />}
     <View style={[styles.compose, active && styles.hidden]}>
       <View style={styles.bubble}>
         <Button label="Add photos" expanded={attachments} disabled={!canAttach} onPress={() => setAttachments(open => !open)}>
@@ -274,7 +297,9 @@ export function Voice({ device, thread, offline, blocked, refresh, lock }: Props
       }}>
         <Mic size={21} color={canSend ? color.lime : color.ink} />
       </Button>
-      {draft && <Button label="Send message" disabled={unavailable || busy || !canSend} filled onPress={() => deliver('ask')}>
+      {slash ? <Button label="Browse commands" disabled={offline} filled onPress={() => preview()}>
+        <Terminal size={20} color={color.ink} />
+      </Button> : draft && <Button label="Send message" disabled={unavailable || busy || !canSend} filled onPress={() => deliver('ask')}>
         <Send size={20} color={color.ink} />
       </Button>}
     </View>
@@ -295,7 +320,10 @@ const styles = StyleSheet.create({
   tools: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   tool: { minHeight: 38, flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 5,
     borderRadius: 19, paddingHorizontal: 10, backgroundColor: color.panel },
-  clear: { marginLeft: 'auto' },
+  pills: { marginLeft: 'auto', minWidth: 0, flexShrink: 1, flexDirection: 'row', gap: 6 },
+  model: { minWidth: 0, flexShrink: 1 },
+  modelText: { color: color.white, flexShrink: 1 },
+  effort: { color: color.lime, fontWeight: '600' },
   status: { minHeight: 32, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 9 },
   recording: { paddingVertical: 10, gap: 4 },
   transcript: { minHeight: 56, maxHeight: 174, marginTop: 6, flexGrow: 0 },

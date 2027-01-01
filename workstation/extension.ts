@@ -1,6 +1,6 @@
 import { rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import type { Message, Session, Upload } from '../shared';
+import type { Message, ModelChoice, ModelState, Session, Upload } from '../shared';
 import { socketDir } from './paths';
 import { parsePrompt } from './prompts';
 
@@ -20,10 +20,20 @@ interface JournalEntry {
   parentId: string | null;
   type: string;
   message?: OmpMessage;
+  configured?: string | null;
+}
+
+interface OmpModel {
+  id: string;
+  provider: string;
+  name: string;
+  reasoning?: boolean;
+  thinking?: { efforts?: string[]; requiresEffort?: boolean; suppressWhenOff?: boolean };
 }
 
 interface Context {
   agent: { kind: 'main' | 'sub' };
+  models: { current(): OmpModel | undefined; list(): OmpModel[] };
   sessionManager: {
     getCwd(): string;
     getSessionId(): string;
@@ -40,6 +50,10 @@ interface Context {
 type Handler = (event: unknown, ctx: Context) => void | Promise<void>;
 
 interface ExtensionAPI {
+  getCommands(): { name: string; description?: string }[];
+  getThinkingLevel(): string | undefined;
+  setModel(model: OmpModel): Promise<boolean>;
+  setThinkingLevel(level: string): void;
   on(event: 'session_start', handler: Handler): void;
   on(event: 'session_switch', handler: Handler): void;
   on(event: 'session_branch', handler: Handler): void;
@@ -71,6 +85,32 @@ function plainText(content: unknown): string {
     if (block.type === 'text' && block.text) text += text ? `\n${block.text}` : block.text;
   }
   return text;
+}
+
+function choice(model: OmpModel): ModelChoice {
+  const levels = model.thinking?.efforts ?? [];
+  const allowOff = !model.thinking?.requiresEffort || model.thinking.suppressWhenOff;
+  return {
+    selector: `${model.provider}/${model.id}`, name: model.name,
+    efforts: model.reasoning ? [...(allowOff ? ['off'] : []), 'auto', ...levels] : [],
+  };
+}
+
+function currentModel(pi: ExtensionAPI, ctx: Context): ModelState {
+  const model = ctx.models.current();
+  const level = pi.getThinkingLevel();
+  const manager = ctx.sessionManager;
+  let id = manager.getLeafId();
+  while (id !== null) {
+    const entry = manager.getEntry(id);
+    if (!entry) break;
+    if (entry.type === 'thinking_level_change') {
+      if (entry.configured === 'auto') return { model: model && `${model.provider}/${model.id}`, effort: 'auto', effectiveEffort: level };
+      break;
+    }
+    id = entry.parentId;
+  }
+  return { model: model && `${model.provider}/${model.id}`, effort: level };
 }
 
 function threadMessages(session: LiveSession): Message[] {
@@ -147,7 +187,28 @@ export default function yapDeck(pi: ExtensionAPI): void {
           if (request.method !== 'GET') return failure(405, 'Method not allowed', 'GET');
           const info = { ...snapshot(session), multimedia: true };
           if (pathname === '/') return Response.json(info);
-          return Response.json({ ...info, workspace: session.ctx.sessionManager.getCwd(), messages: threadMessages(session) });
+          return Response.json({ ...info, ...currentModel(pi, session.ctx), workspace: session.ctx.sessionManager.getCwd(), messages: threadMessages(session) });
+        }
+        case '/commands': {
+          if (request.method !== 'GET') return failure(405, 'Method not allowed', 'GET');
+          return Response.json({
+            models: session.ctx.models.list().map(choice),
+            commands: pi.getCommands().map(({ name, description }) => ({ name, description: description ?? '' })),
+          });
+        }
+        case '/command': {
+          if (request.method !== 'POST') return failure(405, 'Method not allowed', 'POST');
+          const { name, args } = await request.json() as { name: string; args: string };
+          if (!isLive(session) || snapshot(session).busy) return failure(409, 'Wait for this session to be ready.');
+          if (name === 'model') {
+            const model = session.ctx.models.list().find(m => `${m.provider}/${m.id}` === args);
+            if (!model || !await pi.setModel(model)) return failure(409, 'Model unavailable in this profile.');
+          } else if (name === 'effort') {
+            const model = session.ctx.models.current();
+            if (!model || !choice(model).efforts.includes(args)) return failure(400, 'Unsupported effort for this model.');
+            pi.setThinkingLevel(args);
+          } else return failure(400, 'This command needs a Herdr terminal.');
+          return Response.json({ ok: true });
         }
         case '/ask': {
           if (request.method !== 'POST') return failure(405, 'Method not allowed', 'POST');

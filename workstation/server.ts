@@ -5,7 +5,7 @@ import { testTarget } from './push';
 import { terminalOutput } from './herdr';
 import { serveImage } from './images';
 import { monitor, testNotification, watch } from './notifications';
-import { createSession, sessionPhoto, sessionRequest, sessions } from './sessions';
+import { createSession, sessionCommands, sessionPhoto, sessionRequest, sessions } from './sessions';
 import { dictationSocket } from './dictationSocket';
 import { diagramAsset } from './diagrams';
 
@@ -43,6 +43,8 @@ async function handle(request: Request) {
   if (image && request.method === 'GET') return serveImage(image[1], image[2]);
   const photo = pathname.match(/^\/sessions\/([0-9a-f-]{36})\/photos\/([a-z0-9.-]+)$/);
   if (photo && request.method === 'GET') return sessionPhoto(photo[1], photo[2]);
+  const commands = pathname.match(/^\/sessions\/([0-9a-f-]{36})\/commands$/);
+  if (commands && request.method === 'GET') return sessionCommands(commands[1]);
   const output = pathname.match(/^\/sessions\/([0-9a-f-]{36})\/output$/);
   if (output && request.method === 'GET') {
     const screen = await terminalOutput(output[1]);
@@ -82,11 +84,11 @@ async function handle(request: Request) {
     if (!authorize(token)) return problem(401, 'Access revoked.');
     return createSession(body);
   }
-  const match = pathname.match(/^\/sessions\/([0-9a-f-]{36})\/(ask|stop|close)$/);
+  const match = pathname.match(/^\/sessions\/([0-9a-f-]{36})\/(ask|stop|close|command|key)$/);
   if (match) {
     const [, id, action] = match;
     const body = await request.text();
-    if (action !== 'ask' && body.length > 2048) return problem(413, 'Session request too large.');
+    if (action !== 'ask' && body.length > (action === 'command' ? 8192 : 2048)) return problem(413, 'Session request too large.');
     if (!authorize(token)) return problem(401, 'Access revoked.');
     const response = await sessionRequest(id, action, body);
     if (!response) return problem(503, 'Session unavailable. Check the conversation before retrying.');

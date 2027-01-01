@@ -1,7 +1,8 @@
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { Session, Thread } from '../shared';
-import { closeSession, control, inventory, launch } from './herdr';
+import { acceptsArguments, type CommandCatalog, type ModelState, type Session, type Thread } from '../shared';
+import { closeSession, commandKey, composerModel, control, inventory, launch, sendCommand, type Agent } from './herdr';
+import { commandCatalog, validCommandName } from './commandCatalog';
 import { registerImages, servePhoto } from './images';
 import { photoPath, projectPrompt } from './photos';
 import { parsePrompt } from './prompts';
@@ -54,12 +55,19 @@ export async function sessions(selected?: string | null) {
       match.session.error ??= summary.error;
     } else standalone.push(summary);
     if (open) {
-      thread = { ...(match?.session ?? summary), messages };
+      thread = { ...summary, ...match?.session, messages };
       cwd = workspace ?? cwd;
     }
   }));
-  if (!thread && active) {
-    thread = { ...active.session, messages: active.journal ? await readJournal(active.journal) : [] };
+  if (active && !thread?.model) {
+    const { messages, ...settings } = active.journal ? await readJournal(active.journal) : { messages: [] };
+    thread = { ...active.session, messages, ...thread, ...settings };
+    if (!thread.model) {
+      const status = await composerModel(active);
+      thread.model = status.model;
+      thread.effort ??= status.effort;
+      thread.effectiveEffort ??= status.effectiveEffort;
+    }
   }
   if (thread) {
     const { id } = thread;
@@ -100,9 +108,112 @@ export async function createSession(body: string) {
   });
 }
 
+async function catalogFor(id: string, agent?: Agent): Promise<CommandCatalog | undefined> {
+  const response = !agent || agent.socket ? await extension(agent?.socket ?? id, 'commands') : undefined;
+  const live = response?.ok ? await response.json() as CommandCatalog : undefined;
+  if (!agent) return live && { models: live.models, commands: [
+    { name: 'model', description: 'Switch model for this session' },
+    { name: 'effort', description: 'Set reasoning effort' },
+  ] };
+  const catalog = await commandCatalog(agent.cwd, agent.session.profile ?? '', agent.untrusted);
+  if (!live) return catalog;
+  const known = new Set(catalog.commands.flatMap(c => [c.name, ...c.aliases ?? []]));
+  const extra = live.commands.filter(c => validCommandName(c.name) && !known.has(c.name));
+  return { models: catalog.models, commands: [...catalog.commands, ...extra] };
+}
+
+function conflict(error: string) {
+  return Response.json({ error }, { status: 409 });
+}
+
+export async function sessionCommands(id: string) {
+  const { agents } = await inventory();
+  const catalog = await catalogFor(id, agents.find(a => a.session.id === id));
+  return catalog ? Response.json(catalog) : conflict('Restart this OMP session to enable controls.');
+}
+
+const interactions = new Map<string, { token: string; pid: number; turn?: number; expires: number }>();
+const keys = new Set(['up', 'down', 'left', 'right', 'tab', 'space', 'pageup', 'pagedown', 'enter', 'esc']);
+const running = new Set<string>();
+
+async function modelState(agent: Agent): Promise<ModelState> {
+  if (agent.socket) {
+    const response = await extension(agent.socket, 'thread');
+    if (response?.ok) {
+      const meta = await response.json() as ModelState;
+      if (meta.model) return meta;
+    }
+  }
+  const journal = agent.journal && await readJournal(agent.journal);
+  return journal && journal.model ? journal : composerModel(agent);
+}
+
+async function issueCommand(id: string, body: string, agent?: Agent) {
+  const { name, args } = JSON.parse(body);
+  if (typeof name !== 'string' || !validCommandName(name) || typeof args !== 'string' ||
+      args.length > 2048 || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(args) || args.trim() !== args ||
+      (args && !acceptsArguments(name))) {
+    return Response.json({ error: 'Invalid command or arguments.' }, { status: 400 });
+  }
+  if (running.has(id) || agent?.session.busy || agent?.session.blocked) return conflict('Wait for OMP to be ready.');
+  running.add(id);
+  try {
+    const catalog = await catalogFor(id, agent);
+    if (!catalog?.commands.some(c => c.name === name)) return conflict('Command unavailable in this session.');
+    const model = name === 'model' && catalog.models.find(m => m.selector === args);
+    if (name === 'model' && !model) return conflict('Select an available model from this profile.');
+    if (name === 'effort' && agent) {
+      const { model } = await modelState(agent);
+      const current = catalog.models.find(m => m.selector === model || m.name === model || m.name.replace(/^Claude /, '') === model);
+      if (!current?.efforts.includes(args)) return conflict('Select an effort supported by the current model.');
+    }
+    interactions.delete(id);
+    if (name === 'model' || name === 'effort') {
+      if (!agent || agent.socket) {
+        const result = await extension(agent?.socket ?? id, 'command', body);
+        if (!agent || result?.status !== 404) return result ?? conflict('Could not confirm the change. Check the session.');
+      }
+    }
+    if (!agent) return conflict('This command needs a live Herdr session.');
+    const after = await sendCommand(agent, `/${name}${args ? ` ${args}` : ''}`);
+    if (!after) return conflict('Delivery not confirmed. Check Herdr before trying again.');
+    if (after === 'closed') return Response.json({ ok: true });
+    const nextId = after.session.id;
+    if (name === 'new' && nextId === id) return conflict('OMP has not switched sessions. Check Herdr.');
+    if (nextId !== id) return Response.json({ ok: true, nextId });
+    if (name === 'model' || name === 'effort') {
+      const now = await modelState(after);
+      if (model ? now.model !== args && now.model !== model.name && now.model !== model.name.replace(/^Claude /, '') : now.effort !== args) {
+        return conflict('OMP did not confirm the change. Check live output.');
+      }
+    } else if (name !== 'restart' && !after.session.busy) {
+      const token = crypto.randomUUID();
+      for (const [key, item] of interactions) if (item.expires < Date.now()) interactions.delete(key);
+      interactions.set(id, { token, pid: after.pid, turn: after.session.turn, expires: Date.now() + 5 * 60_000 });
+      return Response.json({ ok: true, interaction: token });
+    }
+    return Response.json({ ok: true });
+  } finally {
+    running.delete(id);
+  }
+}
+
 export async function sessionRequest(id: string, action: string, body: string) {
   const { agents } = await inventory();
   const target = agents.find(agent => agent.session.id === id);
+  if (action === 'command') {
+    const requestId = JSON.parse(body)?.requestId;
+    if (typeof requestId !== 'string' || !uuid.test(requestId)) return Response.json({ error: 'Invalid command request.' }, { status: 400 });
+    return once(`command:${id}:${requestId}`, () => issueCommand(id, body, target));
+  }
+  if (action === 'key') {
+    const { interaction, key } = JSON.parse(body) ?? {};
+    const entry = interactions.get(id);
+    if (!entry || interaction !== entry.token || !target || target.pid !== entry.pid || entry.turn !== target.session.turn ||
+        entry.expires < Date.now() || !keys.has(key)) return conflict('Command controls expired. Reopen the command.');
+    if (!await commandKey(target, key)) return conflict('OMP is no longer accepting command input.');
+    return Response.json({ ok: true });
+  }
   if (action === 'close') {
     if (target && await closeSession(target)) return Response.json({ ok: true });
     if (!target) {

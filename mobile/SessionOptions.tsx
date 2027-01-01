@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { CircleX, MessageCircle, X } from 'lucide-react-native';
+import { CircleX, MessageCircle, Terminal, X } from 'lucide-react-native';
 import type { Pairing, Session } from '../shared';
 import { post } from './api';
 import { sessionTab, sessionTitle } from './SessionBrowser';
@@ -14,10 +14,11 @@ type Props = {
   offline: boolean;
   dismiss: () => void;
   open?: () => void;
+  commands?: () => void;
   closed: (pending: boolean) => void;
 };
 
-export function SessionOptions({ device, session, space, offline, dismiss, open, closed }: Props) {
+export function SessionOptions({ device, session, space, offline, dismiss, open, commands, closed }: Props) {
   const [confirm, setConfirm] = useState(false);
   const [closing, setClosing] = useState(false);
   const [error, setError] = useState('');
@@ -62,6 +63,9 @@ export function SessionOptions({ device, session, space, offline, dismiss, open,
         {offline || error ? <Text accessibilityLiveRegion="polite" style={s.error}>{offline ? 'Workstation offline.' : error}</Text> : null}
         {!confirm && open && <Pressable accessibilityRole="button" onPress={open} style={[styles.action, s.row]}>
           <MessageCircle size={20} color={color.white} /><Text style={s.body}>Open session</Text>
+        </Pressable>}
+        {!confirm && commands && <Pressable accessibilityRole="button" onPress={commands} style={[styles.action, s.row]}>
+          <Terminal size={20} color={color.lime} /><Text style={s.body}>Oh My Pi commands</Text>
         </Pressable>}
         <Pressable accessibilityRole="button" disabled={closing || offline} onPress={close}
           style={({ pressed }) => [styles.action, s.row, confirm && styles.confirm, offline && s.disabled, pressed && s.pressed]}>

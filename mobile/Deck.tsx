@@ -6,6 +6,9 @@ import type { Pairing, Session, Space, Thread } from '../shared';
 import { post, saveDevice } from './api';
 import { listenForAlerts } from './alerts';
 import { AlertSettings } from './AlertSettings';
+import { CommandOutput } from './CommandOutput';
+import type { Invocation } from './CommandPreview';
+import { OmpCommands } from './OmpCommands';
 import { DisplaySettings, loadDisplay } from './DisplaySettings';
 import { DiagramProvider } from './Diagrams';
 import { LiveOutput } from './LiveOutput';
@@ -75,6 +78,8 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
   }, []);
   const [selection, select] = useState<{ id: string; fresh: boolean }>();
   const [options, setOptions] = useState<Session>();
+  const [commands, setCommands] = useState<{ initial?: Invocation; complete?: () => void }>();
+  const [output, setOutput] = useState<{ name: string; interaction: string }>();
   const [settings, setSettings] = useState(false);
   const [display, setDisplay] = useState(loadDisplay);
   const [screen, setScreen] = useState<Screen>({ kind: 'browser' });
@@ -110,12 +115,13 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
   useEffect(() => { if (current) setLast(current); }, [current]);
   useEffect(() => {
     // A pane can also be closed from the desktop. Don't discard an in-flight recording.
-    if (!state || offline || locked || options || !selected || last?.id !== selected || summary) return;
+    if (!state || offline || locked || options || commands || !selected || last?.id !== selected || summary) return;
+    setOutput(undefined);
     select(undefined);
     setLast(undefined);
     if (screen.kind === 'session') setScreen({ kind: 'browser' });
     setNotice('Session no longer live.');
-  }, [state, offline, locked, options, selected, last, summary, screen.kind]);
+  }, [state, offline, locked, options, commands, selected, last, summary, screen.kind]);
   useEffect(() => {
     if (!openingNew || !selected) return;
     const timer = setTimeout(() => setDelayed(selected), 15_000);
@@ -126,7 +132,7 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
     return () => { void subscription.then(listener => listener?.remove()); };
   }, []);
   useEffect(() => {
-    if (!requested || !state || offline || locked || options || settings || alertsOpen || composing.current || unpairing || revoking.current || screen.kind === 'new') return;
+    if (!requested || !state || offline || locked || options || commands || output || settings || alertsOpen || composing.current || unpairing || revoking.current || screen.kind === 'new') return;
     if (state.sessions.some(session => session.id === requested)) {
       select({ id: requested, fresh: false });
       setScreen({ kind: 'session' });
@@ -134,7 +140,7 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
       setNotice('');
     } else setNotice('The session for this alert has closed.');
     setRequested(undefined);
-  }, [state, offline, locked, options, settings, alertsOpen, requested, unpairing, screen.kind]);
+  }, [state, offline, locked, options, commands, output, settings, alertsOpen, requested, unpairing, screen.kind]);
 
   function open(id: string, fresh: boolean) {
     if (composing.current || revoking.current) return;
@@ -211,9 +217,24 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
     </View>}
     {settings && <DisplaySettings display={display} change={setDisplay} dismiss={() => setSettings(false)} />}
     {alertsOpen && state && <AlertSettings device={device} state={state} offline={!!offline} refresh={refresh} dismiss={() => setAlertsOpen(false)} />}
+    {commands && thread && <OmpCommands device={device} thread={thread} offline={unavailable} initial={commands.initial}
+      dismiss={() => setCommands(undefined)} sent={(name, result) => {
+        commands.complete?.();
+        setCommands(undefined);
+        if (result.nextId) {
+          select({ id: result.nextId, fresh: true });
+          setLast(undefined);
+        } else if (result.interaction) {
+          setOutput({ name, interaction: result.interaction });
+        }
+        refresh();
+      }} />}
+    {output && thread && <CommandOutput device={device} thread={thread} {...output}
+      dismiss={() => { setOutput(undefined); refresh(); }} />}
     {options && <SessionOptions device={device} session={options} offline={!!offline}
       space={spaces.find(space => space.id === options.spaceId)?.name}
       dismiss={() => setOptions(undefined)} closed={pending => closed(options.id, pending)}
+      commands={screen.kind === 'session' && current ? () => { setOptions(undefined); setCommands({}); } : undefined}
       open={screen.kind === 'browser' ? () => open(options.id, false) : undefined} />}
     {!!offline && <Text accessibilityLiveRegion="polite" style={s.error}>{offline}</Text>}
     {!!notice && <Pressable accessibilityRole="button" accessibilityHint="Dismisses this message"
@@ -275,7 +296,8 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
         {!current && !offline && <Text style={s.error}>Session unavailable. Open Sessions to choose another.</Text>}
         <Conversation key={thread.id} device={device} thread={thread} composing={locked} blocked={blocked}
           offline={unavailable} live={display.live && !!thread.terminal} wrap={display.wrap} />
-        <Voice key={`voice-${thread.id}`} device={device} thread={thread} offline={unavailable} blocked={blocked} refresh={refresh} lock={lock} />
+        <Voice key={`voice-${thread.id}`} device={device} thread={thread} offline={unavailable} blocked={blocked} refresh={refresh} lock={lock}
+          commands={(initial, complete) => { Keyboard.dismiss(); setCommands({ initial, complete }); }} />
       </> : <View style={s.center}>
         {!offline && !launchDelayed && (openingNew || !!summary) && <ActivityIndicator color={color.lime} />}
         <Text accessibilityRole="header" style={s.title}>{offline ? 'Workstation offline' :
