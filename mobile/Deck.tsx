@@ -8,6 +8,7 @@ import { post, saveDevice } from './api';
 import { listenForAlerts } from './alerts';
 import { AlertSettings } from './AlertSettings';
 import { DisplaySettings, loadDisplay } from './DisplaySettings';
+import { DiagramProvider } from './Diagrams';
 import { LiveOutput } from './LiveOutput';
 import { InlineImage, MessageBody } from './MessageBody';
 import { NewSession } from './NewSession';
@@ -47,7 +48,7 @@ function Chat({ device, thread, composing, blocked, offline }: {
   const working = canAsk && thread.busy;
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const pinned = useRef(true);
-  return <ScrollView ref={scroll} style={{ flex: 1 }} showsVerticalScrollIndicator={false}
+  return <DiagramProvider device={device}><ScrollView ref={scroll} style={{ flex: 1 }} showsVerticalScrollIndicator={false}
     keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled"
     onLayout={() => { if (pinned.current) scroll.current?.scrollToEnd({ animated: false }); }}
     contentContainerStyle={{ flexGrow: 1, paddingVertical: 20, gap: 22 }}
@@ -78,7 +79,7 @@ function Chat({ device, thread, composing, blocked, offline }: {
     })}
     {working && <View style={s.row}><ActivityIndicator color={color.lime} /><Text style={s.muted}>Agent working…</Text></View>}
     {!!thread.error && <Text style={s.error}>{thread.error}</Text>}
-  </ScrollView>;
+  </ScrollView></DiagramProvider>;
 }
 
 export function Deck({ device, disconnect }: { device: Pairing; disconnect: () => void }) {

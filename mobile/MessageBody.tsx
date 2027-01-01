@@ -1,10 +1,13 @@
 import { memo, useEffect, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ImageOff, X } from 'lucide-react-native';
+import { ImageOff, X, ZoomIn, ZoomOut } from 'lucide-react-native';
 import { imageRefs } from '../media';
 import type { Pairing, TerminalSpan, Thread } from '../shared';
 import { request } from './api';
+import { richBlocks } from './richBlocks';
+import { MessageTable } from './MessageTable';
+import { Diagram } from './Diagrams';
 import { color, s } from './ui';
 
 interface Attachment {
@@ -19,6 +22,7 @@ interface Attachment {
 export function InlineImage({ device, session, src, alt, token, photo }: Attachment) {
   const [failed, setFailed] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [zoom, setZoom] = useState(1);
   const [ratio, setRatio] = useState(1.6);
   const [blobUrl, setBlobUrl] = useState<string>();
   const { width, height } = useWindowDimensions();
@@ -53,7 +57,7 @@ export function InlineImage({ device, session, src, alt, token, photo }: Attachm
   if (!source.uri) return <ActivityIndicator color={color.lime} />;
   const label = alt || 'Agent image';
   return <View style={{ maxWidth: Math.min(width - 64, 546), width: '100%' }}>
-    <Pressable accessibilityRole="button" accessibilityLabel={`Enlarge ${label}`} onPress={() => setExpanded(true)}>
+    <Pressable accessibilityRole="button" accessibilityLabel={`Enlarge ${label}`} onPress={() => { setZoom(1); setExpanded(true); }}>
       <Image source={source} accessibilityLabel={label} resizeMode="contain" onError={() => setFailed(true)}
         style={[styles.preview, { aspectRatio: ratio }]}
         onLoad={event => {
@@ -64,9 +68,20 @@ export function InlineImage({ device, session, src, alt, token, photo }: Attachm
     </Pressable>
     {expanded && <Modal visible animationType="fade" onRequestClose={() => setExpanded(false)}>
       <View style={s.screen}>
-        <ScrollView maximumZoomScale={5} minimumZoomScale={1} centerContent>
+        {Platform.OS === 'web' ? <>
+          <ScrollView horizontal>
+            <ScrollView style={{ width: width * zoom, height }}>
+              <Image source={source} accessibilityLabel={label} resizeMode="contain"
+                style={{ width: width * zoom, height: Math.max(height, width * zoom / ratio) }} />
+            </ScrollView>
+          </ScrollView>
+          <Pressable accessibilityRole="button" accessibilityLabel={zoom === 1 ? 'Zoom in' : 'Zoom out'}
+            style={[s.iconButton, styles.zoom, { top: insets.top + 12 }]} onPress={() => setZoom(zoom === 1 ? 2.5 : 1)}>
+            {zoom === 1 ? <ZoomIn color={color.white} /> : <ZoomOut color={color.white} />}
+          </Pressable>
+        </> : <ScrollView maximumZoomScale={6} minimumZoomScale={1} centerContent>
           <Image source={source} accessibilityLabel={label} resizeMode="contain" style={{ width, height }} />
-        </ScrollView>
+        </ScrollView>}
         <Pressable accessibilityRole="button" accessibilityLabel="Close image" onPress={() => setExpanded(false)}
           style={[s.iconButton, styles.close, { top: insets.top + 12 }]}><X color={color.white} /></Pressable>
       </View>
@@ -119,11 +134,23 @@ export const MessageBody = memo(function MessageBody({ device, session, images, 
       const ref = attachments.pop();
       refs.push({ start: i, end: i + 1, src: ref?.src ?? '', alt: ref?.alt ?? '' });
     }
-    refs.sort((a, b) => a.start - b.start);
   }
-  for (const ref of refs) {
+  const blocks = terminal ? [] : richBlocks(text);
+  const parts = blocks.length ? [...refs, ...blocks] : refs;
+  if (parts.length > 1) parts.sort((a, b) => a.start - b.start);
+  for (const ref of parts) {
     if (ref.start < cursor) continue;
     append(ref.start);
+    if ('type' in ref) {
+      if (ref.type === 'table') {
+        nodes.push(<MessageTable key={`table-${ref.start}`} headers={ref.headers} rows={ref.rows} />);
+      } else {
+        nodes.push(<Diagram key={`diagram-${ref.start}`} source={ref.source}
+          render={uri => <InlineImage device={device} session={session} src={uri} alt="Diagram" />} />);
+      }
+      cursor = ref.end;
+      continue;
+    }
     const registry = images && Object.hasOwn(images, ref.src) ? images : terminal?.images;
     const token = registry && Object.hasOwn(registry, ref.src) ? registry[ref.src] : undefined;
     nodes.push(<InlineImage key={`${ref.start}:${token ?? ref.src}`} device={device} session={session}
@@ -139,5 +166,6 @@ const styles = StyleSheet.create({
   message: { gap: 6 },
   preview: { width: '100%', maxHeight: 460, borderRadius: 10, backgroundColor: color.panel },
   close: { position: 'absolute', right: 16 },
+  zoom: { position: 'absolute', right: 70 },
   missing: { paddingVertical: 8 },
 });

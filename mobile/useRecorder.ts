@@ -1,45 +1,26 @@
-import {
-  AudioModule,
-  type AudioRecorder,
-  RecordingPresets,
-  requestRecordingPermissionsAsync,
-  setAudioModeAsync,
-} from 'expo-audio';
-import { File } from 'expo-file-system';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { AppState, Platform } from 'react-native';
-import { MAX_SECONDS } from '../shared';
+import { SAMPLE_RATE, type DictationEvent, type Pairing } from '../shared';
+import { openMicrophone } from './microphone';
 
-const preset = RecordingPresets.HIGH_QUALITY;
-// The native AudioRecorder constructor takes platform-specific settings at the top level.
-const options = {
-  ...preset,
-  ...(Platform.OS === 'ios' ? preset.ios : preset.android),
-  numberOfChannels: 1,
-  bitRate: 64000,
-  isMeteringEnabled: true,
-};
-const POLL_MS = 100;
-const LIMIT_MS = MAX_SECONDS * 1000;
-const NO_AUDIO = 'No audio was recorded.';
-const INTERRUPTED = 'Microphone recording was interrupted.';
-
-type Phase = 'idle' | 'starting' | 'recording' | 'stopping';
+type Phase = 'idle' | 'starting' | 'connecting' | 'recording' | 'stopping';
 type Capture = { finish: () => void; cancel: () => void };
-type End = 'finish' | 'limit' | 'discard';
-const idle = { phase: 'idle' as Phase, seconds: 0, level: 0 };
+const idle = { phase: 'idle' as Phase, seconds: 0, level: 0, committed: '', partial: '' };
+const bytesPerSecond = SAMPLE_RATE * 2;
+const connectionError = 'Dictation connection lost. Check Tailscale and the workstation.';
 
-function message(error: unknown) {
-  return error instanceof Error ? error.message : 'Could not record audio.';
+function volume(pcm: ArrayBuffer) {
+  const samples = new Int16Array(pcm);
+  let sum = 0;
+  for (const sample of samples) sum += sample * sample;
+  const rms = Math.sqrt(sum / samples.length) / 32768;
+  return Math.min(1, Math.max(0, (20 * Math.log10(rms) + 60) / 60));
 }
 
-export function useRecorder(onClip: (audio: Uint8Array) => void, onError: (message: string) => void) {
+export function useRecorder(device: Pairing, onTranscript: (text: string) => void, onError: (message: string) => void) {
   const [view, setView] = useState(idle);
   const current = useRef<Capture | null>(null);
-  const callbacks = useRef({ onClip, onError });
-  useLayoutEffect(() => {
-    callbacks.current = { onClip, onError };
-  }, [onClip, onError]);
+  const callbacks = useRef({ onTranscript, onError });
+  useLayoutEffect(() => { callbacks.current = { onTranscript, onError }; }, [onTranscript, onError]);
   useLayoutEffect(() => () => {
     const capture = current.current;
     current.current = null;
@@ -48,143 +29,127 @@ export function useRecorder(onClip: (audio: Uint8Array) => void, onError: (messa
 
   const start = useCallback(() => {
     if (current.current) return;
-
-    let recorder: AudioRecorder | undefined;
-    let statusSubscription: { remove(): void } | undefined;
-    let appSubscription: { remove(): void } | undefined;
-    let interval: number | undefined;
-    let outputUri: string | null | undefined;
-    let modeChanged = false;
-    let starting = true;
-    let cancelled = false;
-    let startedAt: number | undefined;
-    let hadAudio = false;
-    let requested: End | undefined;
-    let failure: string | undefined;
-    const capture: Capture = {
-      finish: () => stop('finish'),
-      cancel: () => {
-        cancelled = true;
-        stop('discard');
-      },
-    };
+    const controller = new AbortController();
+    const { signal } = controller;
+    let socket: WebSocket | undefined;
+    let stopMic: (() => void) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let connected = false;
+    let finishing = false;
+    let interruption = '';
+    let committed = '';
+    let partial = '';
+    let bytes = 0;
+    let acknowledged = 0;
+    let lastMeter = 0;
+    const pending: ArrayBuffer[] = [];
+    const capture = { finish: () => finish(), cancel: () => end(true) };
     current.current = capture;
     setView({ ...idle, phase: 'starting' });
 
-    function stop(end: End, error?: string) {
-      failure ??= error;
-      if (requested) return;
-      requested = end;
-      if (current.current === capture) setView(view => ({ ...view, phase: 'stopping', level: 0 }));
-      if (!starting) void complete(end);
-    }
-
-    async function complete(end: End) {
-      clearInterval(interval);
-      appSubscription?.remove();
-      let audio: Uint8Array | undefined;
-      try {
-        const eligible = end === 'limit' || hadAudio || (recorder?.currentTime ?? 0) > 0;
-        if (recorder && startedAt !== undefined && end !== 'limit') await recorder.stop();
-        if (end !== 'discard' && !cancelled && !failure) {
-          if (!outputUri || !eligible || startedAt === undefined) throw new Error(NO_AUDIO);
-          audio = await new File(outputUri).bytes();
-          if (!audio.byteLength) throw new Error(NO_AUDIO);
-        }
-      } catch (cause) {
-        failure ??= message(cause);
-      }
-      statusSubscription?.remove();
-      const uri = recorder?.uri;
-      recorder?.release();
-      removeFile(uri);
-      if (uri !== outputUri) removeFile(outputUri);
-      if (modeChanged) {
-        try {
-          await setAudioModeAsync({ allowsRecording: false });
-        } catch (cause) {
-          failure ??= message(cause);
-        }
+    function end(discard: boolean, failure = '') {
+      if (signal.aborted) return;
+      clearTimeout(timer);
+      controller.abort();
+      stopMic?.();
+      stopMic = undefined;
+      if (socket) {
+        socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
+        socket.close();
       }
       if (current.current !== capture) return;
       current.current = null;
       setView(idle);
-      if (cancelled) return;
-      if (failure) callbacks.current.onError(failure);
-      else if (audio) callbacks.current.onClip(audio);
+      if (discard) return;
+      const text = `${committed} ${partial}`.trim();
+      if (text) callbacks.current.onTranscript(text);
+      const problem = failure || interruption;
+      if (problem) callbacks.current.onError(text ? `${problem} Check the partial draft before sending.` : problem);
+      else if (!text) callbacks.current.onError('No speech was recognized. Try again.');
     }
 
-    function removeFile(uri: string | null | undefined) {
-      if (!uri) return;
-      try {
-        const file = new File(uri);
-        if (file.exists) file.delete();
-      } catch (cause) {
-        failure ??= message(cause);
+    function send(frame: ArrayBuffer | string) {
+      if (signal.aborted) return;
+      if (!socket || socket.readyState !== WebSocket.OPEN) return end(false, connectionError);
+      try { socket.send(frame); } catch { end(false, connectionError); }
+    }
+
+    function finish(reason = '') {
+      if (signal.aborted || finishing) return;
+      finishing = true;
+      interruption = reason;
+      // Stop may synchronously flush a last short PCM frame before the finish marker.
+      const release = stopMic;
+      stopMic = undefined;
+      release?.();
+      if (signal.aborted) return;
+      if (!connected) return end(false, reason || connectionError);
+      clearTimeout(timer);
+      timer = setTimeout(() => end(false, 'The workstation did not finish transcribing.'), 90_000);
+      setView(state => ({ ...state, phase: 'stopping', level: 0 }));
+      send('finish');
+    }
+
+    function samples(pcm: ArrayBuffer) {
+      if (signal.aborted || !pcm.byteLength) return;
+      bytes += pcm.byteLength;
+      // Bound unsent audio even on native WebSockets without bufferedAmount.
+      if (bytes - acknowledged > 10 * bytesPerSecond) return end(false, connectionError);
+      if (connected) send(pcm);
+      else pending.push(pcm);
+      if (!signal.aborted && bytes - lastMeter >= bytesPerSecond / 12) {
+        lastMeter = bytes;
+        const seconds = Math.floor(bytes / bytesPerSecond);
+        const level = volume(pcm);
+        setView(state => ({ ...state, seconds, level }));
+      }
+    }
+
+    function receive(event: DictationEvent) {
+      if (signal.aborted) return;
+      switch (event.type) {
+        case 'ready':
+          clearTimeout(timer);
+          connected = true;
+          setView(state => ({ ...state, phase: 'recording' }));
+          for (const frame of pending) send(frame);
+          pending.length = 0;
+          break;
+        case 'received': acknowledged = event.bytes; break;
+        case 'text': {
+          if (event.committed) committed = committed ? `${committed} ${event.committed}` : event.committed;
+          partial = event.partial;
+          const text = committed;
+          const preview = partial;
+          setView(state => ({ ...state, committed: text, partial: preview }));
+          break;
+        }
+        case 'done': end(false); break;
+        case 'error': end(false, event.message); break;
       }
     }
 
     async function begin() {
       try {
-        const permission = await requestRecordingPermissionsAsync();
-        if (requested) return;
-        if (!permission.granted) throw new Error('Microphone access was denied.');
-        modeChanged = true;
-        await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
-        if (requested) return;
-
-        const native = new AudioModule.AudioRecorder(options);
-        recorder = native;
-        await native.prepareToRecordAsync();
-        outputUri = native.uri;
-        if (requested) return;
-
-        if (AppState.currentState === 'background') throw new Error(INTERRUPTED);
-        const reachedLimit = () => startedAt !== undefined && performance.now() - startedAt >= LIMIT_MS - POLL_MS;
-        statusSubscription = native.addListener('recordingStatusUpdate', status => {
-          if (status.mediaServicesDidReset || status.hasError) {
-            stop('discard', status.error || INTERRUPTED);
-          } else if (status.isFinished && !requested) {
-            if (reachedLimit()) stop('limit');
-            else stop('discard', INTERRUPTED);
-          }
-        });
-        appSubscription = AppState.addEventListener('change', state => {
-          if (state !== 'active') stop('discard', INTERRUPTED);
-        });
-        startedAt = performance.now();
-        native.record({ forDuration: MAX_SECONDS });
-        if (!native.isRecording) throw new Error('Could not start recording.');
-        setView({ ...idle, phase: 'recording' });
-
-        interval = setInterval(() => {
-          if (requested) return;
-          const status = native.getStatus();
-          if (status.mediaServicesDidReset || !native.isRecording) {
-            if (!status.canRecord && !status.mediaServicesDidReset && reachedLimit()) stop('limit');
-            else stop('discard', INTERRUPTED);
-            return;
-          }
-          hadAudio ||= status.durationMillis > 0;
-          if (status.durationMillis >= LIMIT_MS) {
-            stop('finish');
-            return;
-          }
-          const seconds = Math.floor(status.durationMillis / 1000);
-          const db = status.metering ?? -60;
-          const level = Number.isFinite(db) ? Math.min(1, Math.max(0, (db + 60) / 60)) : 0;
-          setView({ phase: 'recording', seconds, level });
-        }, POLL_MS);
-      } catch (cause) {
-        stop('discard', message(cause));
-      } finally {
-        starting = false;
-        if (requested) void complete(requested);
+        const release = await openMicrophone(samples, finish, signal);
+        if (signal.aborted) return release();
+        stopMic = release;
+        setView(state => ({ ...state, phase: 'connecting' }));
+        timer = setTimeout(() => end(false, connectionError), 10_000);
+        socket = new WebSocket(device.origin.replace(/^http/, 'ws') + '/dictation');
+        socket.onopen = () => send(device.token);
+        socket.onmessage = message => {
+          let event: DictationEvent;
+          try { event = JSON.parse(message.data); } catch { return end(false, 'Invalid dictation response.'); }
+          receive(event);
+        };
+        socket.onclose = socket.onerror = () => end(false, connectionError);
+      } catch (error) {
+        end(false, error instanceof Error ? error.message : 'Could not open the microphone.');
       }
     }
-
     void begin();
-  }, []);
+  }, [device]);
 
   const finish = useCallback(() => current.current?.finish(), []);
   const cancel = useCallback(() => current.current?.cancel(), []);

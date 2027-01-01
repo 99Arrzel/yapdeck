@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { ActivityIndicator, Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Camera, Check, ClipboardPaste, Images, Mic, Paperclip, Send, Square, Volume2, VolumeX, X } from 'lucide-react-native';
 import * as Speech from 'expo-speech';
 import { randomUUID } from 'expo-crypto';
-import { iterateImageRefs } from '../media';
+import { imageRefs } from '../media';
+import { richBlocks } from './richBlocks';
 import { MAX_IMAGES, type Pairing, type Prompt, type Thread, type Upload } from '../shared';
 import { post } from './api';
 import { pasteImage, pickImages, prepareImages } from './composerImages';
@@ -22,9 +23,16 @@ const web = Platform.OS === 'web';
 function spokenText(text: string) {
   let spoken = '';
   let cursor = 0;
-  for (const image of iterateImageRefs(text)) {
-    spoken += text.slice(cursor, image.start) + ` ${image.alt} `;
-    cursor = image.end;
+  const parts = [...richBlocks(text), ...imageRefs(text)].sort((a, b) => a.start - b.start);
+  for (const part of parts) {
+    if (part.start < cursor) continue;
+    spoken += text.slice(cursor, part.start);
+    if (!('type' in part)) spoken += ` ${part.alt} `;
+    else if (part.type === 'mermaid') spoken += ' Diagram. ';
+    else {
+      for (const row of part.rows) spoken += row.map((cell, i) => `${part.headers[i]}: ${cell}`).join(', ') + '. ';
+    }
+    cursor = part.end;
   }
   return (spoken + text.slice(cursor)).replaceAll('\ufffc', ' ').trim();
 }
@@ -38,6 +46,21 @@ function Button({ label, onPress, children, disabled, filled, expanded }: {
     {children}
   </Pressable>;
 }
+
+const Transcript = memo(function Transcript({ committed, partial }: { committed: string; partial: string }) {
+  const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
+  const follow = useRef(true);
+  return <ScrollView ref={scroll} style={styles.transcript} nestedScrollEnabled
+    onScroll={({ nativeEvent: { contentSize, contentOffset, layoutMeasurement } }) => {
+      follow.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 36;
+    }} scrollEventThrottle={100}
+    onContentSizeChange={() => { if (follow.current) scroll.current?.scrollToEnd({ animated: false }); }}>
+    <Text selectable accessibilityLabel="Live transcript" style={s.body}>
+      {committed}{committed && partial ? ' ' : ''}
+      <Text style={styles.provisional}>{partial || (!committed ? 'Your words will appear here…' : '')}</Text>
+    </Text>
+  </ScrollView>;
+});
 
 export function Voice({ device, thread, offline, blocked, refresh, lock }: Props) {
   const [draft, setDraft] = useState<Prompt>();
@@ -85,16 +108,10 @@ export function Voice({ device, thread, offline, blocked, refresh, lock }: Props
     }
   }, [lock]);
 
-  function transcribe(audio: Uint8Array) {
-    void run('Transcribing…', async () => {
-      const { text } = await post<{ text: string }>(device, '/transcribe', audio);
-      if (!text.trim()) throw new Error('No speech was recognized.');
-      const before = currentDraft.current?.text;
-      updateDraft({ text: before?.trim() ? `${before}\n${text}` : text, dictated: true });
-    });
-  }
-
-  const recorder = useRecorder(transcribe, setError);
+  const recorder = useRecorder(device, text => {
+    const before = currentDraft.current?.text;
+    updateDraft({ text: before?.trim() ? `${before}\n${text}` : text, dictated: true });
+  }, setError);
   const active = recorder.phase !== 'idle';
   const locked = active || !!pending || !!draft;
   const unavailable = offline || blocked;
@@ -182,11 +199,13 @@ export function Voice({ device, thread, offline, blocked, refresh, lock }: Props
     {active && <View style={[s.card, styles.recording]}>
       <View style={s.between}>
         <Text accessibilityLiveRegion="polite" style={s.label}>
-          {recorder.phase === 'starting' ? 'OPENING MICROPHONE' : recorder.phase === 'stopping' ? 'FINISHING RECORDING' : 'LISTENING'}
+          {recorder.phase === 'starting' ? 'OPENING MICROPHONE' : recorder.phase === 'connecting' ? 'CONNECTING…' :
+            recorder.phase === 'stopping' ? 'FINISHING TRANSCRIPT…' : 'LISTENING'}
         </Text>
-        <Text style={s.muted}>{Math.floor(recorder.seconds / 60)}:{String(recorder.seconds % 60).padStart(2, '0')} / 2:00</Text>
+        <Text style={s.muted}>{Math.floor(recorder.seconds / 60)}:{String(recorder.seconds % 60).padStart(2, '0')}</Text>
       </View>
-      <Signal level={recorder.level} />
+      <Transcript committed={recorder.committed} partial={recorder.partial} />
+      <View style={styles.meter}><Signal level={recorder.level} /></View>
       <View style={styles.recordingActions}>
         <Pressable accessibilityRole="button" accessibilityLabel="Discard recording" onPress={recorder.cancel}
           style={({ pressed }) => [styles.tool, pressed && s.pressed]}>
@@ -202,7 +221,7 @@ export function Voice({ device, thread, offline, blocked, refresh, lock }: Props
       <ActivityIndicator size="small" color={color.lime} />
       <Text accessibilityLiveRegion="polite" style={s.caption}>{pending}</Text>
     </View>}
-    {((thread.busy && !blocked) || !!spoken || reading || !!draft) && <View style={styles.tools}>
+    {!active && ((thread.busy && !blocked) || !!spoken || reading || !!draft) && <View style={styles.tools}>
       {thread.busy && !blocked && <Pressable accessibilityRole="button" accessibilityLabel="Stop agent"
         disabled={offline || busy} onPress={() => deliver('stop')}
         style={({ pressed }) => [styles.tool, (offline || busy) && s.disabled, pressed && s.pressed]}>
@@ -220,7 +239,7 @@ export function Voice({ device, thread, offline, blocked, refresh, lock }: Props
         <X size={16} color={color.muted} /><Text style={s.caption}>Clear</Text>
       </Pressable>}
     </View>}
-    {!!images.length && <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false}
+    {!active && !!images.length && <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false}
       style={styles.previews} contentContainerStyle={styles.previewContent}>
       {previews.map((preview, index) => <View key={index} style={styles.thumbnail}>
         <Image source={preview} accessibilityLabel={`Attached image ${index + 1}`} resizeMode="cover" style={styles.photo} />
@@ -243,7 +262,7 @@ export function Voice({ device, thread, offline, blocked, refresh, lock }: Props
         <ClipboardPaste size={19} color={color.lime} /><Text style={s.body}>Paste image</Text>
       </Pressable>
     </View>}
-    <View style={styles.compose}>
+    <View style={[styles.compose, active && styles.hidden]}>
       <View style={styles.bubble}>
         <Button label="Add photos" expanded={attachments} disabled={!canAttach} onPress={() => setAttachments(open => !open)}>
           {attachments ? <X size={21} color={color.lime} /> : <Paperclip size={21} color={color.muted} />}
@@ -296,6 +315,10 @@ const styles = StyleSheet.create({
   clear: { marginLeft: 'auto' },
   status: { minHeight: 32, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 9 },
   recording: { paddingVertical: 10, gap: 4 },
+  transcript: { minHeight: 56, maxHeight: 174, marginTop: 6, flexGrow: 0 },
+  provisional: { color: color.lime },
+  meter: { height: 42, justifyContent: 'center', overflow: 'hidden' },
+  hidden: { display: 'none' },
   recordingActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 6 },
   previews: { flexGrow: 0, borderRadius: 16, backgroundColor: color.panel },
   previewContent: { gap: 8, padding: 8 },

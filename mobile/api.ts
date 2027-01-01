@@ -71,11 +71,10 @@ export async function request(device: Pairing, path: string, opts: RequestInit, 
 }
 
 export async function post<T = { ok: boolean }>(device: Pairing, path: string, body?: object): Promise<T> {
-  const audio = body instanceof Uint8Array;
   const response = await request(device, path, {
     method: 'POST',
-    headers: { 'Content-Type': audio ? 'application/octet-stream' : 'application/json' },
-    body: audio ? body as Uint8Array<ArrayBuffer> : JSON.stringify(body ?? {}),
-  }, audio || (body && 'images' in body && body.images) ? 90_000 : 9000);
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body ?? {}),
+  }, body && 'images' in body && body.images ? 90_000 : 9000);
   return response.json();
 }

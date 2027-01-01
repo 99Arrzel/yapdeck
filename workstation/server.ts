@@ -6,10 +6,10 @@ import { terminalOutput } from './herdr';
 import { serveImage } from './images';
 import { monitor, testNotification, watch } from './notifications';
 import { createSession, sessionPhoto, sessionRequest, sessions } from './sessions';
-import { transcribe } from './transcribe';
+import { dictationSocket } from './dictationSocket';
+import { diagramAsset } from './diagrams';
 
 const preview = 'http://localhost:8081';
-let decoding = false;
 
 function problem(status: number, error: string) {
   return Response.json({ error }, { status });
@@ -76,15 +76,6 @@ async function handle(request: Request) {
     setPush(device);
     return Response.json({ ok: true });
   }
-  if (pathname === '/transcribe') {
-    if (decoding) return problem(409, 'Still transcribing another clip. Try again shortly.');
-    decoding = true;
-    try {
-      return await transcribe(await request.arrayBuffer());
-    } finally {
-      decoding = false;
-    }
-  }
   if (pathname === '/sessions') {
     const body = await request.text();
     if (body.length > 2048) return problem(413, 'Session request too large.');
@@ -108,9 +99,18 @@ async function handle(request: Request) {
 Bun.serve({
   hostname: '127.0.0.1', port: 8787, idleTimeout: 100, maxRequestBodySize: 8 * 1024 * 1024,
   development: false,
-  async fetch(request) {
+  websocket: dictationSocket,
+  async fetch(request, server) {
     const origin = request.headers.get('Origin');
     const path = new URL(request.url).pathname;
+    if (request.method === 'GET' && path.startsWith('/diagrams/')) return diagramAsset(path);
+    if (path === '/dictation') {
+      // React Native's WebSocket can send a matching http(s) origin or no origin.
+      if (origin && origin !== preview && origin !== `https://${request.headers.get('host')}` &&
+          origin !== `http://${request.headers.get('host')}`) return problem(403, 'Origin not allowed.');
+      if (server.upgrade(request, { data: {} })) return;
+      return problem(426, 'Use a WebSocket for dictation.');
+    }
     const alertsPage = path.startsWith('/alerts/') && path !== '/alerts/setup';
     if (!alertsPage && origin && origin !== preview) return problem(403, 'Origin not allowed.');
     let response: Response;

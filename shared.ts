@@ -1,4 +1,10 @@
-export const MAX_SECONDS = 120;
+// Dictation streams mono, signed 16-bit little-endian PCM.
+export const SAMPLE_RATE = 16_000;
+export type DictationEvent =
+  | { type: 'ready' | 'done' }
+  | { type: 'received'; bytes: number }
+  | { type: 'text'; committed: string; partial: string }
+  | { type: 'error'; message: string };
 export const MAX_IMAGES = 4;
 export const MAX_IMAGE_CHARS = 7_000_000;
 
