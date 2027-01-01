@@ -25,7 +25,7 @@ export function sessionTab(session: Session) {
   return session.tab && /^\d+$/.test(session.tab) ? `Tab ${session.tab}` : session.tab;
 }
 
-export function SessionStatus({ session, offline }: { session: Session; offline?: boolean }) {
+function SessionStatus({ session, offline }: { session: Session; offline?: boolean }) {
   const label = offline ? 'Offline' : session.blocked ? 'Blocked' : session.busy ? 'Working' : 'Ready';
   const tint = offline ? color.muted : session.blocked ? color.red : session.busy ? color.lime : color.muted;
   return <View style={styles.status}>

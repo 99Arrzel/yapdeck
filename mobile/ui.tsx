@@ -26,10 +26,10 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
   </Pressable>;
 }
 
-export function Brand() {
+export function Brand({ iconOnly = false }: { iconOnly?: boolean }) {
   return <View style={s.row}>
     <View style={s.logo}><AudioLines size={23} color={color.ink} strokeWidth={2.6} /></View>
-    <Text style={s.brand}>YapDeck</Text>
+    {!iconOnly && <Text style={s.brand}>YapDeck</Text>}
   </View>;
 }
 

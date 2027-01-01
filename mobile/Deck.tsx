@@ -1,7 +1,7 @@
 import { type ComponentRef, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Bell, BellRing, Check, ChevronDown, Clock3, Ellipsis, Link2Off, Radio, Settings, X } from 'lucide-react-native';
+import { Bell, BellRing, Check, ChevronLeft, Clock3, Ellipsis, Link2Off, Radio, Settings, X } from 'lucide-react-native';
 import type { Pairing, Prompt, Session, Space, Thread } from '../shared';
 import { post, saveDevice } from './api';
 import { listenForAlerts } from './alerts';
@@ -15,7 +15,7 @@ import { DiagramProvider } from './Diagrams';
 import { LiveOutput } from './LiveOutput';
 import { InlineImage, MessageBody } from './MessageBody';
 import { NewSession } from './NewSession';
-import { SessionBrowser, SessionStatus, sessionTab, sessionTitle } from './SessionBrowser';
+import { SessionBrowser, sessionTitle } from './SessionBrowser';
 import { SessionOptions } from './SessionOptions';
 import { useSessions } from './useSessions';
 import { Voice } from './Voice';
@@ -97,6 +97,7 @@ function Chat({ device, thread, composing, blocked, offline, outgoing }: {
 
 export function Deck({ device, disconnect }: { device: Pairing; disconnect: () => void }) {
   const insets = useSafeAreaInsets();
+  const { width, fontScale } = useWindowDimensions();
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   useEffect(() => {
     if (Platform.OS !== 'ios') return;
@@ -123,7 +124,8 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
     setLocked(value);
   }, []);
   const selected = selection?.id ?? null;
-  const compact = keyboardOpen && screen.kind === 'session';
+  const inSession = screen.kind === 'session';
+  const compact = keyboardOpen && inSession;
   const { state, offline, refresh } = useSessions(device, selected);
   const alertsOn = state?.alerts && ((state.push && state.alerts.phone.enabled) || (state.desktopAvailable && state.alerts.desktop.enabled));
   const [requested, setRequested] = useState<string>();
@@ -157,7 +159,6 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
   const summary = state?.sessions.find(session => session.id === selected);
   const session = summary ?? thread;
   const heading = session ? sessionTitle(session) : 'Session';
-  const context = session && (sessionTab(session) || session.project);
   const blocked = !!(summary?.blocked ?? thread?.blocked);
   const unavailable = !!offline || !current;
   const spaces = state?.spaces ?? noSpaces;
@@ -222,6 +223,7 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
   }
 
   function browse() {
+    if (compact) Keyboard.dismiss();
     if (composing.current) {
       setNotice('Send or clear your draft before switching sessions.');
       return;
@@ -249,9 +251,17 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
 
   return <KeyboardAvoidingView style={s.frame} behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     keyboardVerticalOffset={insets.top}>
-    {!compact && <View style={s.header}>
-      <Brand />
-      <View style={s.row}>
+    <View style={[s.header, compact && styles.keyboardHeader]}>
+      <View style={styles.brand}>
+        {inSession && <Pressable accessibilityRole="button" accessibilityLabel="Back to sessions"
+          accessibilityHint={locked ? 'Send or clear your draft before switching sessions.' : undefined}
+          onPress={browse} style={({ pressed }) => [styles.back, pressed && s.pressed]}>
+          <ChevronLeft color={color.white} size={27} />
+        </Pressable>}
+        <Brand iconOnly={inSession && !compact && (width < 370 || fontScale > 1.1)} />
+      </View>
+      {compact ? <Pressable accessibilityRole="button" accessibilityLabel="Dismiss keyboard" onPress={Keyboard.dismiss}
+        style={styles.textButton}><Text style={styles.link}>Done</Text></Pressable> : <View style={s.row}>
         <Pressable accessibilityRole="button" accessibilityLabel="Settings" style={s.iconButton} onPress={() => setSettings(true)}>
           <Settings color={color.white} size={21} />
         </Pressable>
@@ -260,12 +270,12 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
           style={s.iconButton} disabled={unpairing || !state?.alerts} onPress={() => setAlertsOpen(true)}>
           {alertsOn ? <BellRing size={20} color={color.lime} /> : <Bell size={20} color={color.white} />}
         </Pressable>
-        {screen.kind === 'session' && summary && <Pressable accessibilityRole="button" accessibilityLabel="Session options"
+        {inSession && summary && <Pressable accessibilityRole="button" accessibilityLabel="Session options"
           style={[s.iconButton, locked && s.disabled]} disabled={locked} onPress={() => showOptions(summary)}>
           <Ellipsis color={color.white} size={22} />
         </Pressable>}
-      </View>
-    </View>}
+      </View>}
+    </View>
     {settings && <DisplaySettings display={display} change={setDisplay} dismiss={() => setSettings(false)} />}
     {alertsOpen && state && <AlertSettings device={device} state={state} offline={!!offline} refresh={refresh} dismiss={() => setAlertsOpen(false)} />}
     {commands && thread && <OmpCommands device={device} thread={thread} offline={unavailable} initial={commands.initial}
@@ -328,23 +338,9 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
         {confirm && !!offline && <Text style={s.muted}>Revoke access on Linux with bun run pair --revoke.</Text>}
       </View>
     </> : <>
-      <Pressable accessibilityRole="button" accessibilityLabel={compact ? 'Dismiss keyboard' : session ? `Switch session, current session ${heading}` : 'Switch session'}
-        accessibilityHint={compact ? undefined : locked ? 'Finish your draft or current action before switching.' : 'Opens live sessions'}
-        style={({ pressed }) => [s.card, s.between, compact && styles.compact, pressed && s.pressed]} onPress={compact ? Keyboard.dismiss : browse}>
-        <View style={styles.details}>
-          <Text style={s.title} numberOfLines={1}>{heading}</Text>
-          {!compact && session && <View style={styles.sessionMeta}>
-            <SessionStatus session={session} offline={unavailable} />
-            <Text style={s.caption} numberOfLines={1}>{context ? `${context} · ` : ''}{session.profile || 'Personal'}</Text>
-          </View>}
-        </View>
-        <View style={s.row}>
-          <Text style={[styles.link, locked && !compact && s.muted]}>{compact ? 'Done' : 'Sessions'}</Text>
-          <ChevronDown color={locked && !compact ? color.muted : color.lime} size={17} />
-        </View>
-      </Pressable>
+      <Text accessibilityRole="header" style={styles.conversationTitle} numberOfLines={compact ? 1 : 2}>{heading}</Text>
       {thread ? <>
-        {!current && !offline && <Text style={s.error}>Session unavailable. Open Sessions to choose another.</Text>}
+        {!current && !offline && <Text style={s.error}>Session unavailable. Go back to choose another.</Text>}
         <Conversation key={thread.id} device={device} thread={thread} composing={locked} blocked={blocked} outgoing={outgoing}
           offline={unavailable} live={display.live && !!thread.terminal} wrap={display.wrap} />
         <Voice key={`voice-${thread.id}`} device={device} thread={thread} offline={unavailable} blocked={blocked} refresh={refresh} lock={lock} send={send}
@@ -354,9 +350,9 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
         <Text accessibilityRole="header" style={s.title}>{offline ? 'Workstation offline' :
           launchDelayed ? 'OMP hasn’t appeared yet' : openingNew ? 'Starting OMP…' : summary ? 'Opening session…' : 'Session unavailable'}</Text>
         <Text accessibilityLiveRegion="polite" style={s.note}>{offline ? 'Waiting for the workstation to reconnect.' :
-          launchDelayed ? 'Check the new tab in Herdr, or return to Sessions. The conversation will still open here if it becomes available.' :
+          launchDelayed ? 'Check the new tab in Herdr, or go back to the session list. The conversation will still open here if it becomes available.' :
           openingNew ? 'The new session will open here when it’s ready.' :
-          summary ? 'Loading the conversation from your workstation.' : 'Open Sessions to choose another.'}</Text>
+          summary ? 'Loading the conversation from your workstation.' : 'Go back to choose another session.'}</Text>
       </View>}
     </>}
   </KeyboardAvoidingView>;
@@ -380,7 +376,10 @@ function Conversation({ live, wrap, ...props }: Parameters<typeof Chat>[0] & { l
 }
 
 const styles = StyleSheet.create({
-  compact: { paddingVertical: 8, minHeight: 44 },
+  keyboardHeader: { minHeight: 48 },
+  conversationTitle: { ...s.title, marginBottom: 10 },
+  brand: { flexDirection: 'row', alignItems: 'center' },
+  back: { width: 44, height: 44, marginLeft: -12, alignItems: 'center', justifyContent: 'center' },
   bubble: { maxWidth: '91%', alignSelf: 'flex-end', borderBottomRightRadius: 5 },
   pending: { borderWidth: 1, borderColor: color.line },
   receipt: { flexDirection: 'row', gap: 5, marginLeft: 'auto', alignItems: 'center' },
@@ -394,5 +393,4 @@ const styles = StyleSheet.create({
   link: { color: color.lime, fontSize: 14, fontWeight: '600' },
   notice: { marginBottom: 12 },
   unpair: { color: color.red },
-  sessionMeta: { gap: 1 },
 });
