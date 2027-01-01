@@ -1,0 +1,217 @@
+import { rmSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import type { Message, Session, Thread } from '../shared';
+import { socketDir } from './paths';
+
+// The extension is loaded by OMP, not by the bridge. Keep its SDK boundary structural.
+interface OmpMessage {
+  role: string;
+  content?: unknown;
+  timestamp: number;
+  synthetic?: boolean;
+  attribution?: string;
+  stopReason?: string;
+  errorMessage?: string;
+}
+
+interface JournalEntry {
+  id: string;
+  parentId: string | null;
+  type: string;
+  message?: OmpMessage;
+}
+
+interface Context {
+  agent: { kind: 'main' | 'sub' };
+  sessionManager: {
+    getCwd(): string;
+    getSessionId(): string;
+    getSessionName(): string | undefined;
+    getLeafId(): string | null;
+    getEntry(id: string): JournalEntry | undefined;
+  };
+  isIdle(): boolean;
+  hasPendingMessages(): boolean;
+  abort(): void;
+}
+
+type Handler = (event: unknown, ctx: Context) => void | Promise<void>;
+
+interface ExtensionAPI {
+  on(event: 'session_start', handler: Handler): void;
+  on(event: 'session_switch', handler: Handler): void;
+  on(event: 'session_branch', handler: Handler): void;
+  on(event: 'session_clear', handler: Handler): void;
+  on(event: 'session_shutdown', handler: Handler): void;
+  on(event: 'agent_start', handler: Handler): void;
+  on(event: 'agent_end', handler: (event: {
+    messages: readonly OmpMessage[];
+    willContinue?: boolean;
+  }, ctx: Context) => void): void;
+  sendUserMessage(text: string): Promise<void>;
+}
+
+interface LiveSession {
+  id: string;
+  ompId: string;
+  ctx: Context;
+  requests: Set<string>;
+  pending: number;
+  error?: string;
+}
+
+const requestUuid = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
+
+function plainText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  let text = '';
+  for (const block of content as readonly { type: string; text?: string }[]) {
+    if (block.type === 'text' && block.text) text += text ? `\n${block.text}` : block.text;
+  }
+  return text;
+}
+
+function threadMessages(manager: Context['sessionManager']): Message[] {
+  const messages: Message[] = [];
+  let id = manager.getLeafId();
+  while (id !== null && messages.length < 40) {
+    const entry = manager.getEntry(id);
+    // The journal retains older branches and pre-/clear history; neither is live.
+    if (!entry || entry.type === 'reset_boundary') break;
+    id = entry.parentId;
+    const message = entry.message;
+    if (entry.type !== 'message' || !message) continue;
+    const { role, timestamp } = message;
+    if (role !== 'user' && role !== 'assistant') continue;
+    if (role === 'user' && (message.synthetic || message.attribution === 'agent')) continue;
+    const text = plainText(message.content);
+    if (text.trim()) messages.push({ id: entry.id, role, text, time: timestamp });
+  }
+  return messages.reverse();
+}
+
+function snapshot({ id, ctx, pending, error }: LiveSession): Session {
+  return {
+    id,
+    project: basename(ctx.sessionManager.getCwd()) || 'Workspace',
+    title: ctx.sessionManager.getSessionName() || 'Untitled session',
+    busy: pending > 0 || !ctx.isIdle() || ctx.hasPendingMessages(),
+    error,
+  };
+}
+
+function failure(status: number, error: string, allow?: string): Response {
+  return Response.json({ error }, { status, headers: allow ? { Allow: allow } : undefined });
+}
+
+export default function yapDeck(pi: ExtensionAPI): void {
+  let active: { session: LiveSession; close: () => Promise<void> } | undefined;
+
+  function isLive(session: LiveSession): boolean {
+    // OMP mutates the manager before broadcasting a completed switch.
+    return active?.session === session && session.ompId === session.ctx.sessionManager.getSessionId();
+  }
+
+  async function handle(request: Request, session: LiveSession): Promise<Response> {
+    try {
+      if (!isLive(session)) return failure(410, 'This session is no longer active');
+      const { pathname } = new URL(request.url);
+      switch (pathname) {
+        case '/':
+        case '/thread': {
+          if (request.method !== 'GET') return failure(405, 'Method not allowed', 'GET');
+          const info = snapshot(session);
+          if (pathname === '/') return Response.json(info);
+          const thread: Thread = { ...info, messages: threadMessages(session.ctx.sessionManager) };
+          return Response.json(thread);
+        }
+        case '/ask': {
+          if (request.method !== 'POST') return failure(405, 'Method not allowed', 'POST');
+          let payload: { text?: unknown; id?: unknown } | null;
+          try {
+            payload = await request.json() as typeof payload;
+          } catch {
+            return failure(400, 'Expected a JSON request body');
+          }
+          if (!isLive(session)) return failure(410, 'This session is no longer active');
+          const text = typeof payload?.text === 'string' ? payload.text.trim() : '';
+          if (!text || typeof payload?.id !== 'string' || !requestUuid.test(payload.id)) {
+            return failure(400, 'Expected nonempty text and a request UUID');
+          }
+          const id = payload.id.toLowerCase();
+          if (!session.requests.has(id)) {
+            // OMP starts an idle turn or steers a busy one when deliverAs is omitted.
+            const delivery = pi.sendUserMessage(`[dictated] ${text}`);
+            session.requests.add(id);
+            session.pending++;
+            session.error = undefined;
+            void delivery.catch(error => {
+              session.error = error instanceof Error ? error.message : String(error);
+            }).finally(() => {
+              session.pending--;
+            });
+          }
+          return Response.json({ ok: true });
+        }
+        case '/stop':
+          if (request.method !== 'POST') return failure(405, 'Method not allowed', 'POST');
+          session.ctx.abort();
+          return Response.json({ ok: true });
+        default:
+          return failure(404, 'Not found');
+      }
+    } catch (error) {
+      return failure(500, error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  async function stop(): Promise<void> {
+    const previous = active;
+    active = undefined;
+    await previous?.close();
+  }
+
+  async function start(_event: unknown, ctx: Context): Promise<void> {
+    if (ctx.agent.kind !== 'main') return;
+    const closing = stop();
+    try {
+      const id = crypto.randomUUID();
+      const path = join(socketDir, `${id}.sock`);
+      const session: LiveSession = { id, ompId: ctx.sessionManager.getSessionId(), ctx, requests: new Set(), pending: 0 };
+      const server = Bun.serve({ unix: path, fetch: request => handle(request, session) });
+      active = {
+        session,
+        async close() {
+          try {
+            await server.stop(true);
+          } finally {
+            rmSync(path, { force: true });
+          }
+        },
+      };
+    } finally {
+      await closing;
+    }
+  }
+
+  function clearError(_event: unknown, ctx: Context): void {
+    const session = active?.session;
+    if (ctx.agent.kind === 'main' && session && isLive(session)) session.error = undefined;
+  }
+
+  pi.on('session_start', start);
+  pi.on('session_switch', start);
+  pi.on('session_branch', start);
+  pi.on('session_clear', clearError);
+  pi.on('session_shutdown', stop);
+  pi.on('agent_start', clearError);
+  pi.on('agent_end', ({ messages, willContinue }, ctx) => {
+    const session = active?.session;
+    if (willContinue || ctx.agent.kind !== 'main' || !session || !isLive(session)) return;
+    const last = messages.findLast(message => message.role === 'assistant' || message.role === 'user');
+    if (last?.role === 'assistant' && last.stopReason === 'error') {
+      session.error = last.errorMessage || 'OMP could not complete the turn';
+    }
+  });
+}

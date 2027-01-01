@@ -1,0 +1,90 @@
+import { authorize, redeem, revoke, setPush } from './auth';
+import { monitor, watch } from './notifications';
+import { sessionRequest, sessions } from './sessions';
+import { transcribe } from './transcribe';
+
+const preview = 'http://localhost:8081';
+let decoding = false;
+
+function problem(status: number, error: string) {
+  return Response.json({ error }, { status });
+}
+
+async function handle(request: Request) {
+  const { pathname, searchParams } = new URL(request.url);
+  const post = request.method === 'POST';
+  const token = request.headers.get('Authorization')?.match(/^Bearer ([0-9a-f]{64})$/)?.[1];
+  if (!token) return problem(401, 'Pair this device first.');
+  if (pathname === '/pair' && post) {
+    const key = redeem(token);
+    return key ? Response.json({ token: key }) : problem(401, 'Pairing code invalid or expired. Generate a new code.');
+  }
+  const device = authorize(token);
+  if (!device) return problem(401, 'Access revoked. Pair again.');
+  if (pathname === '/state' && request.method === 'GET') {
+    const state = await sessions(searchParams.get('session'));
+    const etag = `"${Bun.hash(JSON.stringify([state, !!device.push]))}"`;
+    if (request.headers.get('If-None-Match') === etag) return new Response(null, { status: 304 });
+    return Response.json({ ...state, push: !!device.push }, { headers: { ETag: etag } });
+  }
+  if (!post) return problem(404, 'Unknown request.');
+  if (pathname === '/unpair') {
+    revoke();
+    return Response.json({ ok: true });
+  }
+  if (pathname === '/alerts') {
+    const body = await request.json() as { push?: unknown } | null;
+    const push = body?.push;
+    if (push !== null && (typeof push !== 'string' || !/^(Expo|Exponent)PushToken\[[\w-]+\]$/.test(push))) {
+      return problem(400, 'Invalid push registration.');
+    }
+    setPush(device, push ?? undefined);
+    return Response.json({ ok: true });
+  }
+  if (pathname === '/transcribe') {
+    if (decoding) return problem(409, 'Still transcribing another clip. Try again shortly.');
+    decoding = true;
+    try {
+      return await transcribe(await request.arrayBuffer());
+    } finally {
+      decoding = false;
+    }
+  }
+  const match = pathname.match(/^\/sessions\/([0-9a-f-]{36})\/(ask|stop)$/);
+  if (match) {
+    const [, id, action] = match;
+    const body = await request.text();
+    if (body.length > 32_768) return problem(413, 'Prompt too long.');
+    if (!authorize(token)) return problem(401, 'Access revoked.');
+    const response = await sessionRequest(id, action, body);
+    if (!response) return problem(503, 'Session unavailable. Check the conversation before retrying.');
+    if (response.ok && action === 'ask') watch(id);
+    return response;
+  }
+  return problem(404, 'Unknown request.');
+}
+
+Bun.serve({
+  hostname: '127.0.0.1', port: 8787, idleTimeout: 100, maxRequestBodySize: 8 * 1024 * 1024,
+  development: false,
+  async fetch(request) {
+    const origin = request.headers.get('Origin');
+    if (origin && origin !== preview) return problem(403, 'Origin not allowed.');
+    let response: Response;
+    try {
+      response = request.method === 'OPTIONS' ? new Response(null, { status: 204 }) : await handle(request);
+    } catch (error) {
+      response = error instanceof SyntaxError ? problem(400, 'Invalid request.') : problem(500, 'Workstation request failed.');
+    }
+    response.headers.set('Cache-Control', 'no-store');
+    if (origin === preview) {
+      response.headers.set('Access-Control-Allow-Origin', preview);
+      response.headers.set('Access-Control-Allow-Methods', 'GET, POST');
+      response.headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type, If-None-Match');
+      response.headers.set('Access-Control-Expose-Headers', 'ETag');
+    }
+    return response;
+  },
+});
+console.log('YapDeck listening on 127.0.0.1:8787. Use bun run pair to authorize a phone.');
+void monitor();

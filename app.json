@@ -1,0 +1,22 @@
+{
+  "expo": {
+    "name": "YapDeck",
+    "slug": "yapdeck",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "platforms": ["ios", "web"],
+    "icon": "./assets/icon.png",
+    "ios": {
+      "bundleIdentifier": "app.yapdeck.mobile",
+      "supportsTablet": false,
+      "config": { "usesNonExemptEncryption": false }
+    },
+    "plugins": [
+      ["expo-camera", { "cameraPermission": "Scan the pairing code on your workstation.", "recordAudioAndroid": false }],
+      ["expo-audio", { "microphonePermission": "Record questions to transcribe on your workstation." }],
+      "expo-secure-store",
+      "expo-notifications"
+    ]
+  }
+}
