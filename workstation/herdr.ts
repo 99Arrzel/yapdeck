@@ -221,7 +221,7 @@ const levels = new Map([
   ['󰪞', 'minimal'], ['󰪟', 'low'], ['󰪡', 'medium'], ['󰪣', 'high'], ['󰪥', 'xhigh'], ['', 'max'], ['󰛤', 'persistent'], ['', 'auto'], ['', 'off'],
 ]);
 
-export async function composerModel(agent: Agent): Promise<ModelState> {
+export async function composerModel(agent: Agent): Promise<ModelState & { contextPercent?: number }> {
   const frame = await command<{ text: string }>(['hc', 'read', agent.session.terminal!, '--json', '--lines', '0']);
   const line = frame?.text.trimEnd().split('\n').slice(-6).findLast(row => row.includes('─') && /(?:| > )/.test(row));
   if (!line) return {};
@@ -232,7 +232,8 @@ export async function composerModel(agent: Agent): Promise<ModelState> {
   if (!effort) return {};
   const effectiveEffort = effort === 'auto' ? levels.get(words[0]) : undefined;
   if (effectiveEffort) words.shift();
-  return { model: words.join(' '), effort, effectiveEffort };
+  const percent = /(\d{1,3})%/.exec(line.slice(line.indexOf('─')));
+  return { model: words.join(' '), effort, effectiveEffort, contextPercent: percent ? Number(percent[1]) : undefined };
 }
 
 export async function sendCommand(agent: Agent, text: string) {

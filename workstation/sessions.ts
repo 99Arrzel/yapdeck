@@ -2,7 +2,7 @@ import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { acceptsArguments, type CommandCatalog, type ModelState, type Session, type Thread } from '../shared';
 import { closeSession, commandKey, composerModel, control, inventory, launch, sendCommand, type Agent } from './herdr';
-import { commandCatalog, validCommandName } from './commandCatalog';
+import { commandCatalog, contextLimits, validCommandName } from './commandCatalog';
 import { registerImages, servePhoto } from './images';
 import { photoPath, projectPrompt } from './photos';
 import { parsePrompt } from './prompts';
@@ -59,14 +59,24 @@ export async function sessions(selected?: string | null) {
       cwd = workspace ?? cwd;
     }
   }));
-  if (active && !thread?.model) {
-    const { messages, ...settings } = active.journal ? await readJournal(active.journal) : { messages: [] };
-    thread = { ...active.session, messages, ...thread, ...settings };
-    if (!thread.model) {
+  if (active && (!thread?.model || !thread.context || !thread.subagents)) {
+    const { messages, usedTokens, subagents, ...settings } = active.journal ? await readJournal(active.journal) : { messages: [] };
+    thread = { ...active.session, messages, ...settings, ...thread };
+    thread.subagents ??= subagents ?? { running: 0, total: 0 };
+    let contextPercent: number | undefined;
+    if (!thread.model || (!thread.context && usedTokens === undefined)) {
       const status = await composerModel(active);
-      thread.model = status.model;
+      thread.model ??= status.model;
       thread.effort ??= status.effort;
       thread.effectiveEffort ??= status.effectiveEffort;
+      contextPercent = status.contextPercent;
+    }
+    if (!thread.context) {
+      const limits = thread.model ? await contextLimits(active.cwd, active.session.profile ?? '', active.untrusted, thread.model)
+        .catch(() => undefined) : undefined;
+      const estimate = limits?.contextWindow && contextPercent !== undefined
+        ? Math.round(limits.contextWindow * contextPercent / 100) : undefined;
+      thread.context = { ...limits, usedTokens: usedTokens ?? estimate, estimated: true };
     }
   }
   if (thread) {

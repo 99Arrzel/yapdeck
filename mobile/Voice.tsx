@@ -5,6 +5,7 @@ import * as Speech from 'expo-speech';
 import { randomUUID } from 'expo-crypto';
 import { spokenText } from './reply';
 import { CommandPreview, type Invocation } from './CommandPreview';
+import { ContextMeter } from './ContextMeter';
 import { MAX_IMAGES, type Pairing, type Prompt, type Thread, type Upload } from '../shared';
 import { post } from './api';
 import { pasteImage, pickImages, prepareImages } from './composerImages';
@@ -280,6 +281,7 @@ export function Voice({ device, thread, offline, blocked, refresh, lock, command
     </View>}
     {!!slash && !attachments && <CommandPreview device={device} session={thread.id} text={slash}
       select={preview} literal={() => setLiteral(true)} />}
+    {!active && <ContextMeter context={thread.context} subagents={thread.subagents} />}
     <View style={[styles.compose, active && styles.hidden]}>
       <View style={styles.bubble}>
         <Button label="Add photos" expanded={attachments} disabled={!canAttach} onPress={() => setAttachments(open => !open)}>

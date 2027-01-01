@@ -1,8 +1,10 @@
 import type { Stats } from 'node:fs';
 import { open, type FileHandle } from 'node:fs/promises';
-import type { Message, ModelState } from '../shared';
+import type { Message, ModelState, Subagents } from '../shared';
+import { subagentCounts, taskBatch, type Batch, type TaskEntry } from './subagents';
 
-type JournalEntry = {
+type JournalEntry = TaskEntry & {
+  tokensAfter?: unknown;
   id?: unknown;
   parentId?: unknown;
   type?: unknown;
@@ -18,13 +20,17 @@ type JournalEntry = {
     attribution?: unknown;
     provider?: unknown;
     model?: unknown;
+    stopReason?: unknown;
+    contextSnapshot?: { promptTokens?: unknown; historyRewriteTokensRemoved?: unknown };
+    usage?: { contextTokens?: unknown; totalTokens?: unknown; output?: unknown };
   };
 };
 
 type Visible = { message: Message; previous: Visible | undefined };
-type Head = { visible?: Visible; settings: ModelState };
+type Tasks = { batch: Batch; previous?: Tasks };
+type Head = { visible?: Visible; settings: ModelState; usedTokens?: number; tasks?: Tasks };
 type Branches = Map<string, Head>;
-type Journal = ModelState & { messages: Message[] };
+type Journal = ModelState & { messages: Message[]; usedTokens?: number; subagents?: Subagents };
 const empty: Head = { settings: {} };
 type CachedJournal = {
   stat: Stats;
@@ -51,6 +57,29 @@ function plainText(content: unknown): string {
   return text;
 }
 
+function* batches(tasks?: Tasks) {
+  while (tasks) {
+    yield tasks.batch;
+    tasks = tasks.previous;
+  }
+}
+
+function tokens(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+// A provider measurement is one turn's occupancy, not cumulative spend. The
+// plain Herdr path can't tokenize any new tool results since that measurement.
+function recordedUsage(message: NonNullable<JournalEntry['message']>) {
+  const { contextSnapshot, usage } = message;
+  const reported = tokens(usage?.contextTokens);
+  if (reported) return reported;
+  const prompt = tokens(contextSnapshot?.promptTokens);
+  if (prompt === undefined) return tokens(usage?.totalTokens) || undefined;
+  const removed = tokens(contextSnapshot?.historyRewriteTokensRemoved) ?? 0;
+  return Math.max(0, prompt - removed) + (tokens(usage?.output) ?? 0);
+}
+
 function projectLine(line: Buffer, branches: Branches, leaf: Head, complete: boolean): Head {
   let entry: JournalEntry | null;
   try {
@@ -65,6 +94,9 @@ function projectLine(line: Buffer, branches: Branches, leaf: Head, complete: boo
   let head = entry.parentId === null ? empty : branches.get(entry.parentId) ?? empty;
   const { settings } = head;
   if (entry.type === 'reset_boundary') head = { settings };
+  if (entry.type === 'compaction') head = { ...head, usedTokens: tokens(entry.tokensAfter) };
+  const batch = taskBatch(entry);
+  if (batch) head = { ...head, tasks: { batch, previous: head.tasks } };
   if (entry.type === 'model_change' && typeof entry.model === 'string') {
     head = { ...head, settings: { ...settings, model: entry.model } };
   }
@@ -82,7 +114,11 @@ function projectLine(line: Buffer, branches: Branches, leaf: Head, complete: boo
       if (role === 'assistant' && !head.settings.model && typeof message.provider === 'string' && typeof message.model === 'string') {
         head = { ...head, settings: { ...head.settings, model: `${message.provider}/${message.model}` } };
       }
-      if (text.trim()) head = { settings: head.settings, visible: { message: { id: entry.id, role, text, time: timestamp }, previous: head.visible } };
+      if (role === 'assistant' && message.stopReason !== 'aborted' && message.stopReason !== 'error') {
+        const usedTokens = recordedUsage(message);
+        if (usedTokens !== undefined) head = { ...head, usedTokens };
+      }
+      if (text.trim()) head = { ...head, visible: { message: { id: entry.id, role, text, time: timestamp }, previous: head.visible } };
     }
   }
   if (complete) branches.set(entry.id, head);
@@ -137,7 +173,9 @@ async function scan(file: FileHandle, size: number, prior: CachedJournal | undef
     messages.push(visible.message);
     visible = visible.previous;
   }
-  return { offset, branches, leaf, snapshot: { ...head.settings, messages: messages.reverse() } };
+  return { offset, branches, leaf, snapshot: {
+    ...head.settings, messages: messages.reverse(), usedTokens: head.usedTokens, subagents: subagentCounts(batches(head.tasks)),
+  } };
 }
 
 async function loadJournal(path: string): Promise<Journal> {

@@ -59,7 +59,19 @@ export type Space = {
   folders: { id: string; label: string; profile: string }[];
 };
 
-export type Thread = Session & { messages: Message[]; images?: Record<string, string> };
+export type ContextUsage = {
+  usedTokens?: number;
+  contextWindow?: number;
+  thresholdTokens?: number | null; // null means off, undefined means not reported.
+  estimated?: boolean;
+};
+export type Subagents = { running: number; total: number };
+export type Thread = Session & {
+  messages: Message[];
+  images?: Record<string, string>;
+  context?: ContextUsage;
+  subagents?: Subagents;
+};
 export type TerminalSpan = {
   start: number; end: number;
   fg?: string; bg?: string; bold?: boolean; italic?: boolean; underline?: boolean;

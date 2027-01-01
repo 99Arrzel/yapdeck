@@ -1,5 +1,5 @@
 import { isAbsolute } from 'node:path';
-import type { CommandCatalog, ModelChoice, SlashCommand } from '../shared';
+import type { CommandCatalog, ContextUsage, ModelChoice, SlashCommand } from '../shared';
 
 // RPC omits commands needing the interactive host. These are from OMP's
 // builtin slash registry, not canned replacements for the discoverable catalog.
@@ -67,13 +67,12 @@ export function validCommandName(name: string): boolean {
 const lifetime = 15_000;
 const capacity = 24;
 const timeout = 6500;
-const cache = new Map<string, { value: CommandCatalog; expiry: number }>();
-const pending = new Map<string, Promise<CommandCatalog>>();
 const requests = [
   { id: 'a', type: 'get_available_commands' },
   { id: 'b', type: 'get_model_picker', limit: 10_000 },
 ];
 const stdin = new Blob([requests.map(item => JSON.stringify(item)).join('\n') + '\n']);
+const stateRequest = new Blob(['{"id":"state","type":"get_state"}\n']);
 const sessionEnv = /^(?:OMPCODE$|(?:OMP|PI)_(?:PROFILE$|SESSION(?:_|$)|CODING_AGENT_SESSION_DIR$|CONFIG_FILES$|TOOL_CALL_|TOUCH_|TERMINAL_|PARENT_|SUBAGENT_|BASH_SESSION$)|HERDR_|TERN_|OSC7577_|TMUX(?:_|$)|CMUX_|KITTY_WINDOW_ID$|TERM_SESSION_ID$|WT_SESSION$|PWD$|OLDPWD$)/;
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -169,7 +168,8 @@ function parse(output: string, untrusted: boolean): CommandCatalog {
   return { models, commands: [...commands.values()] };
 }
 
-async function discover(cwd: string, profile: string, untrusted: boolean): Promise<CommandCatalog> {
+async function rpc(cwd: string, profile: string, untrusted: boolean, input: Blob, model?: string) {
+  if (!isAbsolute(cwd)) throw new Error('Expected an absolute OMP working directory.');
   const omp = Bun.which('omp');
   if (!omp) throw new Error('OMP is not installed.');
   const env: Record<string, string> = { OMP_PROFILE: profile };
@@ -183,32 +183,71 @@ async function discover(cwd: string, profile: string, untrusted: boolean): Promi
     omp, '--mode', 'rpc', '--no-session', '--no-ui', '--no-title', '--no-lsp',
     '--no-tools', '--no-extensions', '--allow-home',
   ];
+  if (model) args.push(`--model=${model}`);
   if (untrusted) args.push('--untrusted-project', '--cwd', cwd);
   const proc = Bun.spawn(args, {
     // Starting outside the untrusted project prevents loading its launch .env.
-    cwd: untrusted ? '/' : cwd, env, stdin, stdout: 'pipe', stderr: 'ignore',
+    cwd: untrusted ? '/' : cwd, env, stdin: input, stdout: 'pipe', stderr: 'ignore',
     timeout, killSignal: 'SIGKILL',
   });
   const [code, output] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
-  if (code !== 0) throw new Error('OMP could not load the command and model catalog.');
-  return parse(output, untrusted);
+  if (code !== 0) throw new Error('OMP could not load the session configuration.');
+  return output;
 }
 
-export async function commandCatalog(cwd: string, profile: string, untrusted: boolean): Promise<CommandCatalog> {
-  if (!isAbsolute(cwd)) throw new Error('Expected an absolute OMP working directory.');
-  const key = JSON.stringify([cwd, profile, untrusted]);
-  const cached = cache.get(key);
-  if (cached && cached.expiry > performance.now()) return cached.value;
-  if (cached) cache.delete(key);
-  const existing = pending.get(key);
-  if (existing) return existing;
-  if (pending.size >= 4) throw new Error('Too many simultaneous OMP catalog requests.');
+function cachedLookup<T>(ttl: number) {
+  const cache = new Map<string, { value: T; expiry: number }>();
+  const pending = new Map<string, Promise<T>>();
+  return async (key: string, load: () => Promise<T>) => {
+    const cached = cache.get(key);
+    if (cached && cached.expiry > performance.now()) return cached.value;
+    if (cached) cache.delete(key);
+    const existing = pending.get(key);
+    if (existing) return existing;
+    if (pending.size >= 4) throw new Error('Too many simultaneous OMP configuration requests.');
+    const request = load().then(value => {
+      cache.set(key, { value, expiry: performance.now() + ttl });
+      if (cache.size > capacity) cache.delete(cache.keys().next().value!);
+      return value;
+    }).finally(() => pending.delete(key));
+    pending.set(key, request);
+    return request;
+  };
+}
 
-  const request = discover(cwd, profile, untrusted).then(value => {
-    cache.set(key, { value, expiry: performance.now() + lifetime });
-    if (cache.size > capacity) cache.delete(cache.keys().next().value!);
-    return value;
-  }).finally(() => pending.delete(key));
-  pending.set(key, request);
-  return request;
+const catalogs = cachedLookup<CommandCatalog>(lifetime);
+export function commandCatalog(cwd: string, profile: string, untrusted: boolean): Promise<CommandCatalog> {
+  return catalogs(JSON.stringify([cwd, profile, untrusted]), async () =>
+    parse(await rpc(cwd, profile, untrusted, stdin), untrusted));
+}
+
+// Unextended Herdr tabs have no live SDK socket. Ask a stateless OMP for
+// model policy only, never for the usage of its own empty conversation.
+const limits = cachedLookup<ContextUsage | undefined>(5 * 60_000);
+export function contextLimits(cwd: string, profile: string, untrusted: boolean, model: string) {
+  return limits(JSON.stringify([cwd, profile, untrusted, model]), async () => {
+    let selector = model;
+    if (!model.includes('/')) {
+      const { models } = await commandCatalog(cwd, profile, untrusted);
+      const match = models.find(m => m.name === model || m.name.replace(/^Claude /, '') === model);
+      if (!match) return;
+      selector = match.selector;
+    }
+    if (!/^[\w.-]+\/[^\s\p{C}]+$/u.test(selector)) return;
+    const output = await rpc(cwd, profile, untrusted, stateRequest, selector);
+    for (const line of output.split('\n')) {
+      if (!line.startsWith('{')) continue;
+      let response;
+      try { response = JSON.parse(line); } catch { continue; }
+      if (response?.id !== 'state' || !response.success || response.command !== 'get_state') continue;
+      const state = response.data;
+      const current = state?.model;
+      if (!current || `${current.provider}/${current.id}` !== selector || !(current.contextWindow > 0)) return;
+      const { contextWindow } = current;
+      const trigger = state.compactionBoundaries?.thresholdPercent;
+      const thresholdTokens = state.autoCompactionEnabled === false ? null :
+        typeof trigger === 'number' && trigger > 0 && trigger <= 100 ? Math.round(contextWindow * trigger / 100) : undefined;
+      return { contextWindow, thresholdTokens };
+    }
+  });
 }

@@ -3,6 +3,7 @@ import { basename, join } from 'node:path';
 import type { Message, ModelChoice, ModelState, Session, Upload } from '../shared';
 import { socketDir } from './paths';
 import { parsePrompt } from './prompts';
+import { subagentCounts, taskBatch, type TaskEntry } from './subagents';
 
 // The extension is loaded by OMP, not by the bridge. Keep its SDK boundary structural.
 interface OmpMessage {
@@ -15,11 +16,11 @@ interface OmpMessage {
   errorMessage?: string;
 }
 
-interface JournalEntry {
+interface JournalEntry extends TaskEntry {
   id: string;
   parentId: string | null;
   type: string;
-  message?: OmpMessage;
+  message?: OmpMessage & TaskEntry['message'];
   configured?: string | null;
 }
 
@@ -41,6 +42,8 @@ interface Context {
     getLeafId(): string | null;
     getEntry(id: string): JournalEntry | undefined;
   };
+  getContextBreakdown(): Promise<{ usedTokens: number; contextWindow: number; thresholdTokens?: number } | undefined>;
+  getAsyncJobSnapshot(): { running: { type: string; id: string; agentId?: string }[] } | null;
   isIdle(): boolean;
   hasPendingMessages(): boolean;
   abort(): void;
@@ -111,6 +114,28 @@ function currentModel(pi: ExtensionAPI, ctx: Context): ModelState {
     id = entry.parentId;
   }
   return { model: model && `${model.provider}/${model.id}`, effort: level };
+}
+
+function* branchTasks(manager: Context['sessionManager']) {
+  let id = manager.getLeafId();
+  while (id !== null) {
+    const entry = manager.getEntry(id);
+    if (!entry || entry.type === 'reset_boundary') break;
+    const batch = taskBatch(entry);
+    if (batch) yield batch;
+    id = entry.parentId;
+  }
+}
+
+function subagents(ctx: Context) {
+  const jobs = ctx.getAsyncJobSnapshot()?.running;
+  const batches = branchTasks(ctx.sessionManager);
+  if (!jobs) return subagentCounts(batches);
+  const live = new Set<string>();
+  for (const job of jobs) {
+    if (job.type === 'task' || job.agentId) live.add(job.agentId ?? job.id);
+  }
+  return subagentCounts(batches, live);
 }
 
 function threadMessages(session: LiveSession): Message[] {
@@ -187,7 +212,17 @@ export default function yapDeck(pi: ExtensionAPI): void {
           if (request.method !== 'GET') return failure(405, 'Method not allowed', 'GET');
           const info = { ...snapshot(session), multimedia: true };
           if (pathname === '/') return Response.json(info);
-          return Response.json({ ...info, ...currentModel(pi, session.ctx), workspace: session.ctx.sessionManager.getCwd(), messages: threadMessages(session) });
+          const { ctx } = session;
+          const breakdown = await ctx.getContextBreakdown();
+          if (!isLive(session)) return failure(410, 'This session is no longer active');
+          const context = breakdown && {
+            usedTokens: breakdown.usedTokens, contextWindow: breakdown.contextWindow,
+            thresholdTokens: breakdown.thresholdTokens ?? null,
+          };
+          return Response.json({
+            ...info, ...currentModel(pi, ctx), workspace: ctx.sessionManager.getCwd(),
+            messages: threadMessages(session), context, subagents: subagents(ctx),
+          });
         }
         case '/commands': {
           if (request.method !== 'GET') return failure(405, 'Method not allowed', 'GET');
