@@ -37,6 +37,7 @@ const bareCommands = new Set([
 ]);
 export const acceptsArguments = (name: string) => !bareCommands.has(name);
 
+export const OMP_SPACE = 'omp';
 export type Session = ModelState & {
   id: string;
   project: string;
@@ -47,6 +48,7 @@ export type Session = ModelState & {
   tab?: string;
   profile?: string;
   terminal?: string;
+  managed?: boolean;
   turn?: number;
   blocked?: boolean;
   active?: boolean;

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Activity, Session } from '../shared';
 import { ActivityTracker } from './activity';
 import { accepts, atDesk, defaults, desktopAvailable, notifyDesktop } from './alertRules';
@@ -36,7 +37,12 @@ async function dispatch(device: Phone, session: Session, event: Activity, isActi
     if (!sent) console.warn('Could not deliver a desktop alert.');
     else if (mobile && prefs.quietAtDesk && await isActive()) return;
   }
-  if (mobile && device.push && await deliver(device.push, alert) === 'expired') setPush(device);
+  if (mobile && device.push) {
+    // The opaque routing tag identifies this pairing without sending a host,
+    // the credential or the stored verifier through the notification service.
+    const source = createHash('sha256').update(device.digest).digest('hex');
+    if (await deliver(device.push, { ...alert, source }) === 'expired') setPush(device);
+  }
 }
 
 let pairing: string | undefined;

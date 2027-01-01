@@ -34,7 +34,7 @@ function openLinks() {
   yapdeckLink.href = expoUrl;
   yapdeckLink.hidden = hasSession;
   sessionLink.hidden = !hasSession;
-  if (hasSession) sessionLink.href = `${expoUrl}/--/session/${id}`;
+  if (hasSession) sessionLink.href = `${expoUrl}/--/session/${id}?origin=${encodeURIComponent(location.origin)}`;
   else sessionLink.removeAttribute('href');
 }
 

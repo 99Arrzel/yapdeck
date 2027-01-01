@@ -1,4 +1,5 @@
 import { isAbsolute } from 'node:path';
+import { ompEnvironment } from './ompEnvironment';
 import type { CommandCatalog, ContextUsage, ModelChoice, SlashCommand } from '../shared';
 
 // RPC omits commands needing the interactive host. These are from OMP's
@@ -73,7 +74,6 @@ const requests = [
 ];
 const stdin = new Blob([requests.map(item => JSON.stringify(item)).join('\n') + '\n']);
 const stateRequest = new Blob(['{"id":"state","type":"get_state"}\n']);
-const sessionEnv = /^(?:OMPCODE$|(?:OMP|PI)_(?:PROFILE$|SESSION(?:_|$)|CODING_AGENT_SESSION_DIR$|CONFIG_FILES$|TOOL_CALL_|TOUCH_|TERMINAL_|PARENT_|SUBAGENT_|BASH_SESSION$)|HERDR_|TERN_|OSC7577_|TMUX(?:_|$)|CMUX_|KITTY_WINDOW_ID$|TERM_SESSION_ID$|WT_SESSION$|PWD$|OLDPWD$)/;
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -172,11 +172,7 @@ async function rpc(cwd: string, profile: string, untrusted: boolean, input: Blob
   if (!isAbsolute(cwd)) throw new Error('Expected an absolute OMP working directory.');
   const omp = Bun.which('omp');
   if (!omp) throw new Error('OMP is not installed.');
-  const env: Record<string, string> = { OMP_PROFILE: profile };
-  for (const name in process.env) {
-    const value = process.env[name];
-    if (value !== undefined && !sessionEnv.test(name)) env[name] = value;
-  }
+  const env = ompEnvironment(profile);
   // --no-tools prevents MCP processes, custom command modules and extension
   // factories, but still lets OMP discover declarative commands and skills.
   const args = [

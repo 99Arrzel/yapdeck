@@ -4,7 +4,7 @@ import { generateRequestDetails, generateVAPIDKeys, type PushSubscription, type 
 import { type Phone, type Target, setPush } from './auth';
 import { stateDir } from './paths';
 
-export type Alert = { title: string; body: string; id?: string };
+export type Alert = { title: string; body: string; id?: string; source?: string };
 const keyFile = join(stateDir, 'push-keys.json');
 let keys: VapidKeys | undefined;
 
@@ -60,7 +60,7 @@ export async function deliver(target: Target, alert: Alert): Promise<'accepted' 
   } else {
     const result = await fetch('https://exp.host/--/api/v2/push/send', {
       ...options, headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ to: target, sound: 'default', title: alert.title, body: alert.body, data: { id: alert.id } }),
+      body: JSON.stringify({ to: target, sound: 'default', title: alert.title, body: alert.body, data: { id: alert.id, source: alert.source } }),
     });
     const { data } = await result.json() as { data?: { status: string; details?: { error?: string } } };
     if (data?.details?.error === 'DeviceNotRegistered') return 'expired';

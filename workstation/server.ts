@@ -2,10 +2,9 @@ import { authorize, redeem, revoke, saveAlerts, setPush } from './auth';
 import { activityAvailable, defaults, desktopAvailable, parsePreferences } from './alertRules';
 import { companion, setupAlerts } from './companion';
 import { testTarget } from './push';
-import { terminalOutput } from './herdr';
 import { serveImage } from './images';
 import { monitor, testNotification, watch } from './notifications';
-import { createSession, sessionCommands, sessionPhoto, sessionRequest, sessions } from './sessions';
+import { createSession, sessionCommands, sessionOutput, sessionPhoto, sessionRequest, sessions } from './sessions';
 import { dictationSocket } from './dictationSocket';
 import { diagramAsset } from './diagrams';
 
@@ -47,8 +46,8 @@ async function handle(request: Request) {
   if (commands && request.method === 'GET') return sessionCommands(commands[1]);
   const output = pathname.match(/^\/sessions\/([0-9a-f-]{36})\/output$/);
   if (output && request.method === 'GET') {
-    const screen = await terminalOutput(output[1]);
-    return screen ? snapshot(request, screen) : problem(409, 'Waiting for the Herdr terminal.');
+    const screen = await sessionOutput(output[1]);
+    return screen ? snapshot(request, screen) : problem(409, 'Waiting for the OMP terminal.');
   }
   if (!post) return problem(404, 'Unknown request.');
   if (pathname === '/unpair') {

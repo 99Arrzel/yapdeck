@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { key, profiles } from './workspaces';
 import { existsSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
 import { lstat, mkdir, open, readdir, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -28,23 +28,16 @@ export type Agent = {
 };
 
 async function command<T>(argv: string[], timeout = 2500): Promise<T | undefined> {
-  const proc = Bun.spawn(argv, { stdout: 'pipe', stderr: 'ignore', timeout });
-  const output = await new Response(proc.stdout).text();
-  if (await proc.exited || !output) return;
-  return JSON.parse(output);
-}
-
-// Only use workstation-owned identifiers as launch arguments, never client paths or commands.
-const profilesRoot = join(homedir(), '.omp/profiles');
-function profiles() {
-  if (!existsSync(profilesRoot)) return [''];
-  return ['', ...readdirSync(profilesRoot).filter(name => /^[\w.-]+$/.test(name) &&
-    existsSync(join(profilesRoot, name, 'agent'))).sort()];
-}
-
-function key(...parts: string[]) {
-  const hex = createHash('sha256').update(JSON.stringify(parts)).digest('hex');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+  try {
+    const proc = Bun.spawn(argv, { stdout: 'pipe', stderr: 'ignore', timeout });
+    const output = await new Response(proc.stdout).text();
+    if (await proc.exited || !output) return;
+    return JSON.parse(output);
+  } catch (error) {
+    // A missing or incompatible optional adapter cannot take OMP offline.
+    if (error instanceof SyntaxError || ['ENOENT', 'EACCES', 'ENOEXEC'].includes((error as NodeJS.ErrnoException).code ?? '')) return;
+    throw error;
+  }
 }
 
 function flag(argv: string[], name: string) {
@@ -124,15 +117,16 @@ async function inspect(address: string, owners: Map<string, string>): Promise<Ag
 }
 
 export async function inventory() {
-  const [window, core] = await Promise.all([
+  const enabled = process.env.YAPDECK_HERDR !== '0' && Bun.which('hc');
+  const [window, core] = enabled ? await Promise.all([
     Bun.which('herdr-app') ? command<{ spaces: WindowSpace[] }>(['herdr-app', 'ls']) : undefined,
-    Bun.which('hc') ? command<{ terminals: Terminal[] }>(['hc', 'ls', '--json']) : undefined,
-  ]);
-  const terminals = core?.terminals.filter(t => t.state === 'live' && /^t[\da-z]+$/.test(t.address)) ?? [];
+    command<{ terminals: Terminal[] }>(['hc', 'ls', '--json']),
+  ]) : [];
+  const terminals = Array.isArray(core?.terminals) ? core.terminals.filter(t => t.state === 'live' && /^t[\da-z]+$/.test(t.address)) : [];
   for (const address of identities.keys()) {
     if (!terminals.some(t => t.address === address && t.agent === 'omp')) identities.delete(address);
   }
-  const owners = socketOwners();
+  const owners = terminals.length ? socketOwners() : new Map<string, string>();
   const named = profiles();
   const byAddress = new Map<string, Agent>();
   await Promise.all(terminals.filter(t => t.agent === 'omp').map(async t => {
@@ -142,7 +136,7 @@ export async function inventory() {
   const agents: Agent[] = [];
   const spaces: Space[] = [];
   const paths = new Map<string, string>();
-  for (const space of window?.spaces ?? []) {
+  for (const space of Array.isArray(window?.spaces) ? window.spaces : []) {
     if (space.machine) continue;
     const folders = new Map<string, Space['folders'][number]>();
     function addFolder(path: string, profile = '', preferred = false) {

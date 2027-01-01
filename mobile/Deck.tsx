@@ -1,10 +1,10 @@
 import { type ComponentRef, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Bell, BellRing, Check, ChevronLeft, Clock3, Ellipsis, Link2Off, Radio, Settings, X } from 'lucide-react-native';
-import type { Pairing, Prompt, Session, Space, Thread } from '../shared';
-import { post, saveDevice } from './api';
-import { listenForAlerts } from './alerts';
+import { Bell, BellRing, Check, ChevronDown, ChevronLeft, Clock3, Ellipsis, Monitor, Radio, Settings, X } from 'lucide-react-native';
+import { OMP_SPACE, type Pairing, type Prompt, type Session, type Space, type Thread } from '../shared';
+import { post } from './api';
+import type { Computer } from './computers';
 import { AlertSettings } from './AlertSettings';
 import { CommandOutput } from './CommandOutput';
 import type { Invocation } from './CommandPreview';
@@ -95,7 +95,11 @@ function Chat({ device, thread, composing, blocked, offline, outgoing }: {
   </ScrollView></DiagramProvider>;
 }
 
-export function Deck({ device, disconnect }: { device: Pairing; disconnect: () => void }) {
+export function Deck({ device, computers, requested, handled, selectComputer }: {
+  device: Computer; computers: () => void;
+  requested?: { origin: string; id: string }; handled: () => void;
+  selectComputer: (origin: string) => Promise<void>;
+}) {
   const insets = useSafeAreaInsets();
   const { width, fontScale } = useWindowDimensions();
   const [keyboardOpen, setKeyboardOpen] = useState(false);
@@ -108,17 +112,14 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
   const [selection, select] = useState<{ id: string; fresh: boolean }>();
   const [options, setOptions] = useState<Session>();
   const [commands, setCommands] = useState<{ initial?: Invocation; complete?: () => void }>();
-  const [output, setOutput] = useState<{ name: string; interaction: string }>();
+  const [output, setOutput] = useState<{ name?: string; interaction?: string }>();
   const [settings, setSettings] = useState(false);
-  const [display, setDisplay] = useState(loadDisplay);
+  const [display, setDisplay] = useState(() => loadDisplay(device.origin));
   const [screen, setScreen] = useState<Screen>({ kind: 'browser' });
   const [locked, setLocked] = useState(false);
-  const [confirm, setConfirm] = useState(false);
-  const [unpairing, setUnpairing] = useState(false);
   const [notice, setNotice] = useState('');
   const [alertsOpen, setAlertsOpen] = useState(false);
   const composing = useRef(false);
-  const revoking = useRef(false);
   const lock = useCallback((value: boolean) => {
     composing.current = value;
     setLocked(value);
@@ -128,7 +129,6 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
   const compact = keyboardOpen && inSession;
   const { state, offline, refresh } = useSessions(device, selected);
   const alertsOn = state?.alerts && ((state.push && state.alerts.phone.enabled) || (state.desktopAvailable && state.alerts.desktop.enabled));
-  const [requested, setRequested] = useState<string>();
   const [last, setLast] = useState<Thread>();
   const [delayed, setDelayed] = useState<string>();
   const current = state?.thread?.id === selected ? state.thread : undefined;
@@ -180,34 +180,32 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
     return () => clearTimeout(timer);
   }, [openingNew, selected]);
   useEffect(() => {
-    const subscription = listenForAlerts(setRequested);
-    return () => { void subscription.then(listener => listener?.remove()); };
-  }, []);
-  useEffect(() => {
-    if (!requested || !state || offline || locked || options || commands || output || settings || alertsOpen || composing.current || unpairing || revoking.current || screen.kind === 'new') return;
-    if (state.sessions.some(session => session.id === requested)) {
-      select({ id: requested, fresh: false });
+    if (!requested || locked || options || commands || output || settings || alertsOpen || composing.current || screen.kind === 'new') return;
+    if (requested.origin !== device.origin) {
+      void selectComputer(requested.origin).catch(e => { setNotice(e.message); handled(); });
+      return;
+    }
+    if (!state || offline) return;
+    if (state.sessions.some(session => session.id === requested.id)) {
+      select({ id: requested.id, fresh: false });
       setScreen({ kind: 'session' });
-      setConfirm(false);
       setNotice('');
     } else setNotice('The session for this alert has closed.');
-    setRequested(undefined);
-  }, [state, offline, locked, options, commands, output, settings, alertsOpen, requested, unpairing, screen.kind]);
+    handled();
+  }, [state, offline, locked, options, commands, output, settings, alertsOpen, requested, device.origin, screen.kind, handled, selectComputer]);
 
   function open(id: string, fresh: boolean) {
-    if (composing.current || revoking.current) return;
+    if (composing.current) return;
     setOptions(undefined);
     select({ id, fresh });
     setScreen({ kind: 'session' });
-    setConfirm(false);
     setNotice('');
-    setRequested(undefined);
+    handled();
     if (fresh || id === selected) refresh();
   }
 
   function showOptions(target: Session) {
-    if (composing.current || revoking.current) return;
-    setConfirm(false);
+    if (composing.current) return;
     setOptions(target);
   }
 
@@ -232,23 +230,6 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
     setNotice('');
   }
 
-  async function unpair() {
-    if (composing.current || revoking.current) return;
-    if (!confirm) { setConfirm(true); return; }
-    revoking.current = true;
-    setUnpairing(true);
-    try {
-      if (!offline) await post(device, '/unpair');
-      await saveDevice(null);
-      disconnect();
-    } catch (e) {
-      setNotice((e as Error).message);
-    } finally {
-      revoking.current = false;
-      setUnpairing(false);
-    }
-  }
-
   return <KeyboardAvoidingView style={s.frame} behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     keyboardVerticalOffset={insets.top}>
     <View style={[s.header, compact && styles.keyboardHeader]}>
@@ -267,7 +248,7 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
         </Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel="Notification settings"
           accessibilityHint="Choose alerts for iPhone and PC."
-          style={s.iconButton} disabled={unpairing || !state?.alerts} onPress={() => setAlertsOpen(true)}>
+          style={s.iconButton} disabled={!state?.alerts} onPress={() => setAlertsOpen(true)}>
           {alertsOn ? <BellRing size={20} color={color.lime} /> : <Bell size={20} color={color.white} />}
         </Pressable>
         {inSession && summary && <Pressable accessibilityRole="button" accessibilityLabel="Session options"
@@ -276,7 +257,7 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
         </Pressable>}
       </View>}
     </View>
-    {settings && <DisplaySettings display={display} change={setDisplay} dismiss={() => setSettings(false)} />}
+    {settings && <DisplaySettings origin={device.origin} display={display} change={setDisplay} dismiss={() => setSettings(false)} />}
     {alertsOpen && state && <AlertSettings device={device} state={state} offline={!!offline} refresh={refresh} dismiss={() => setAlertsOpen(false)} />}
     {commands && thread && <OmpCommands device={device} thread={thread} offline={unavailable} initial={commands.initial}
       dismiss={() => setCommands(undefined)} sent={(name, result) => {
@@ -306,43 +287,34 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
       space={spaces.find(space => space.id === screen.spaceId)} spaceLabel={screen.spaceLabel}
       profiles={state?.profiles ?? noProfiles} offline={!!offline} onClose={browse} onCreated={id => open(id, true)} />
     : screen.kind === 'browser' ? <>
+      <Pressable accessibilityRole="button" accessibilityLabel={`Computers, current computer ${device.name}`}
+        accessibilityHint="Switch, add or rename a computer" onPress={computers}
+        style={({ pressed }) => [styles.computer, s.row, pressed && s.pressed]}>
+        <Monitor color={color.lime} size={18} />
+        <Text numberOfLines={1} style={[s.body, styles.details]}>{device.name}</Text>
+        <ChevronDown size={18} color={color.muted} />
+      </Pressable>
       <View style={[s.between, styles.browserHeader]}>
         <Text accessibilityRole="header" style={styles.heading}>Live sessions</Text>
-        {selected && <Pressable accessibilityRole="button" accessibilityLabel="Return to selected session" disabled={unpairing}
-          hitSlop={{ left: 8, right: 8 }} style={styles.textButton} onPress={() => {
-            if (revoking.current) return;
-            setScreen({ kind: 'session' });
-            setConfirm(false);
-          }}>
+        {selected && <Pressable accessibilityRole="button" accessibilityLabel="Return to selected session"
+          hitSlop={{ left: 8, right: 8 }} style={styles.textButton} onPress={() => setScreen({ kind: 'session' })}>
           <Text style={styles.link}>Done</Text>
         </Pressable>}
       </View>
       <SessionBrowser spaces={spaces} sessions={state?.sessions ?? noSessions} selected={selected} offline={!!offline}
-        loading={!state && !offline} disabled={unpairing} onSelect={id => open(id, false)} onOptions={showOptions} onNew={(space, number) => {
-          if (revoking.current) return;
-          setConfirm(false);
+        loading={!state && !offline} onSelect={id => open(id, false)} onOptions={showOptions} onNew={(space, number) => {
           setNotice('');
-          setScreen({ kind: 'new', spaceId: space.id, spaceLabel: `Space ${number} · ${space.name}` });
+          const spaceLabel = space.id === OMP_SPACE ? 'Oh My Pi · Direct' : `Space ${number} · ${space.name}`;
+          setScreen({ kind: 'new', spaceId: space.id, spaceLabel });
         }} />
-      <View style={s.footer}>
-        <Text numberOfLines={1} style={s.caption}>{device.origin}</Text>
-        <View style={s.between}>
-          <Pressable accessibilityRole="button" disabled={unpairing} onPress={unpair} style={[s.row, styles.textButton]}>
-            {unpairing ? <ActivityIndicator color={color.red} /> : <Link2Off size={17} color={color.red} />}
-            <Text style={styles.unpair}>{unpairing ? 'Unpairing…' : confirm ? (offline ? 'Forget on this phone' : 'Confirm unpair') : 'Unpair device'}</Text>
-          </Pressable>
-          {confirm && !unpairing && <Pressable accessibilityRole="button" onPress={() => setConfirm(false)} hitSlop={10}>
-            <Text style={s.muted}>Cancel</Text>
-          </Pressable>}
-        </View>
-        {confirm && !!offline && <Text style={s.muted}>Revoke access on Linux with bun run pair --revoke.</Text>}
-      </View>
     </> : <>
       <Text accessibilityRole="header" style={styles.conversationTitle} numberOfLines={compact ? 1 : 2}>{heading}</Text>
       {thread ? <>
         {!current && !offline && <Text style={s.error}>Session unavailable. Go back to choose another.</Text>}
         <Conversation key={thread.id} device={device} thread={thread} composing={locked} blocked={blocked} outgoing={outgoing}
-          offline={unavailable} live={display.live && !!thread.terminal} wrap={display.wrap} />
+          offline={unavailable} live={display.live && !!(thread.terminal || thread.managed)} wrap={display.wrap} />
+        {blocked && thread.managed && <Pressable accessibilityRole="button" style={styles.textButton}
+          disabled={unavailable} onPress={() => setOutput({})}><Text style={styles.link}>Respond to OMP</Text></Pressable>}
         <Voice key={`voice-${thread.id}`} device={device} thread={thread} offline={unavailable} blocked={blocked} refresh={refresh} lock={lock} send={send}
           commands={(initial, complete) => { Keyboard.dismiss(); setCommands({ initial, complete }); }} />
       </> : <View style={s.center}>
@@ -350,7 +322,7 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
         <Text accessibilityRole="header" style={s.title}>{offline ? 'Workstation offline' :
           launchDelayed ? 'OMP hasn’t appeared yet' : openingNew ? 'Starting OMP…' : summary ? 'Opening session…' : 'Session unavailable'}</Text>
         <Text accessibilityLiveRegion="polite" style={s.note}>{offline ? 'Waiting for the workstation to reconnect.' :
-          launchDelayed ? 'Check the new tab in Herdr, or go back to the session list. The conversation will still open here if it becomes available.' :
+          launchDelayed ? 'Check OMP on this computer, or go back to the session list. The conversation will open here when available.' :
           openingNew ? 'The new session will open here when it’s ready.' :
           summary ? 'Loading the conversation from your workstation.' : 'Go back to choose another session.'}</Text>
       </View>}
@@ -392,5 +364,5 @@ const styles = StyleSheet.create({
   textButton: { minHeight: 44, justifyContent: 'center' },
   link: { color: color.lime, fontSize: 14, fontWeight: '600' },
   notice: { marginBottom: 12 },
-  unpair: { color: color.red },
+  computer: { minHeight: 46, backgroundColor: color.panel, paddingHorizontal: 14, borderRadius: 15, marginBottom: 9 },
 });

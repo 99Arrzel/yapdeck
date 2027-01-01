@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Check, Ellipsis, Plus, Radio } from 'lucide-react-native';
-import type { Session, Space } from '../shared';
+import { OMP_SPACE, type Session, type Space } from '../shared';
 import { color, s } from './ui';
 
 type Props = {
@@ -10,7 +10,6 @@ type Props = {
   selected: string | null;
   loading: boolean;
   offline: boolean;
-  disabled: boolean;
   onSelect: (id: string) => void;
   onOptions: (session: Session) => void;
   onNew: (space: Space, number: number) => void;
@@ -34,14 +33,14 @@ function SessionStatus({ session, offline }: { session: Session; offline?: boole
   </View>;
 }
 
-function SessionRow({ session, selected, showPane, offline, disabled, onSelect, onOptions }: {
-  session: Session; selected: boolean; showPane: boolean; offline: boolean; disabled: boolean;
+function SessionRow({ session, selected, showPane, offline, onSelect, onOptions }: {
+  session: Session; selected: boolean; showPane: boolean; offline: boolean;
   onSelect: Props['onSelect']; onOptions: Props['onOptions'];
 }) {
   const tab = sessionTab(session);
   const context = tab && session.project && tab !== session.project ? `${tab} · ${session.project}` : tab || session.project;
   return <View style={s.row}>
-    <Pressable accessibilityRole="button" accessibilityState={{ selected, disabled }} disabled={disabled}
+    <Pressable accessibilityRole="button" accessibilityState={{ selected }}
       accessibilityHint="Tap to open or hold for session options."
       style={({ pressed }) => [styles.session, s.between, pressed && s.pressed]}
       onPress={() => onSelect(session.id)} onLongPress={() => onOptions(session)}>
@@ -56,14 +55,14 @@ function SessionRow({ session, selected, showPane, offline, disabled, onSelect, 
       </View>
       {selected && <Check size={19} color={color.lime} />}
     </Pressable>
-    <Pressable accessibilityRole="button" accessibilityLabel={`Options for ${sessionTitle(session)}`} disabled={disabled}
+    <Pressable accessibilityRole="button" accessibilityLabel={`Options for ${sessionTitle(session)}`}
       onPress={() => onOptions(session)} style={({ pressed }) => [s.iconButton, styles.options, pressed && s.pressed]}>
       <Ellipsis size={21} color={color.muted} />
     </Pressable>
   </View>;
 }
 
-export function SessionBrowser({ spaces, sessions, selected, loading, offline, disabled, onSelect, onOptions, onNew }: Props) {
+export function SessionBrowser({ spaces, sessions, selected, loading, offline, onSelect, onOptions, onNew }: Props) {
   const { grouped, other } = useMemo(() => {
     const grouped = new Map(spaces.map(space => [space.id, [] as Session[]]));
     const other: Session[] = [];
@@ -77,7 +76,7 @@ export function SessionBrowser({ spaces, sessions, selected, loading, offline, d
     return <View style={styles.group}>
       {group.map((session, index) => <View key={session.id}>
         {index > 0 && <View style={styles.separator} />}
-        <SessionRow session={session} selected={session.id === selected} disabled={disabled} offline={offline}
+        <SessionRow session={session} selected={session.id === selected} offline={offline}
           showPane={!!session.tab && (tabs.get(session.tab) ?? 0) > 1} onSelect={onSelect} onOptions={onOptions} />
       </View>)}
     </View>;
@@ -88,25 +87,28 @@ export function SessionBrowser({ spaces, sessions, selected, loading, offline, d
     {!loading && !offline && !spaces.length && !sessions.length && <View style={s.center}>
       <Radio size={40} color={color.lime} />
       <Text style={s.title}>Waiting for OMP</Text>
-      <Text style={s.note}>Open a Herdr space or start OMP with the YapDeck extension on your workstation.</Text>
+      <Text style={s.note}>Start Oh My Pi with the YapDeck extension on this computer.</Text>
     </View>}
     {spaces.map((space, index) => {
       const group = grouped.get(space.id)!;
-      const number = index + 1;
-      const unavailable = disabled || offline;
+      const direct = space.id === OMP_SPACE;
+      const number = spaces[0]?.id === OMP_SPACE ? index : index + 1;
       return <View key={space.id} style={styles.section}>
         <View style={s.between}>
           <View style={styles.spaceDetails} accessibilityRole="header">
-            <Text style={[s.label, !space.active && styles.inactive]}>SPACE {number}{space.active ? ' · ACTIVE' : ''}</Text>
+            <Text style={[s.label, !direct && !space.active && styles.inactive]}>
+              {direct ? 'DIRECT' : `SPACE ${number}${space.active ? ' · ACTIVE' : ''}`}
+            </Text>
             <Text style={s.title}>{space.name}</Text>
           </View>
-          {!!space.folders.length && <Pressable accessibilityRole="button" accessibilityLabel={`New session in ${space.name}, space ${number}`}
-            accessibilityState={{ disabled: unavailable }} disabled={unavailable} onPress={() => onNew(space, number)}
-            style={({ pressed }) => [styles.add, unavailable && s.disabled, pressed && s.pressed]}>
+          {!!space.folders.length && <Pressable accessibilityRole="button"
+            accessibilityLabel={direct ? 'New Oh My Pi session' : `New session in ${space.name}, space ${number}`}
+            accessibilityState={{ disabled: offline }} disabled={offline} onPress={() => onNew(space, number)}
+            style={({ pressed }) => [styles.add, offline && s.disabled, pressed && s.pressed]}>
             <Plus size={18} color={color.lime} /><Text style={styles.addLabel}>New session</Text>
           </Pressable>}
         </View>
-        {group.length ? rows(group) : <Text style={[s.muted, styles.empty]}>No live sessions</Text>}
+        {group.length ? rows(group) : <Text style={[s.muted, styles.empty]}>{direct ? 'Start a session directly on this computer.' : 'No live sessions'}</Text>}
       </View>;
     })}
     {!!other.length && <View style={styles.section}>

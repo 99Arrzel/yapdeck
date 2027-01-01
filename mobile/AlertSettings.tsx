@@ -2,7 +2,8 @@ import { useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Check, Monitor, Smartphone } from 'lucide-react-native';
-import { alertEvents, type Activity, type AlertChannel, type AlertPreferences, type Pairing } from '../shared';
+import { alertEvents, type Activity, type AlertChannel, type AlertPreferences } from '../shared';
+import type { Computer } from './computers';
 import { changeAlerts } from './alerts';
 import { post, type Snapshot } from './api';
 import { color, s } from './ui';
@@ -14,7 +15,7 @@ const channels = ['phone', 'desktop'] as const;
 const names = { phone: 'iPhone', desktop: 'PC' };
 const track = { true: color.lime, false: color.line };
 
-type Props = { device: Pairing; state: Snapshot; offline: boolean; refresh: () => void; dismiss: () => void };
+type Props = { device: Computer; state: Snapshot; offline: boolean; refresh: () => void; dismiss: () => void };
 
 export function AlertSettings({ device, state, offline, refresh, dismiss }: Props) {
   const insets = useSafeAreaInsets();
@@ -81,7 +82,7 @@ export function AlertSettings({ device, state, offline, refresh, dismiss }: Prop
           </Pressable>
         </View>
         <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-          <Text style={s.muted}>All live sessions, including work started on your PC. Changes save automatically.</Text>
+          <Text style={s.muted}>All live sessions on {device.name}. Changes save automatically for this computer only.</Text>
           <View style={styles.group}>
             <View style={[styles.row, styles.devices]}>
               <Text style={[styles.flex, s.label]}>DELIVER TO</Text>

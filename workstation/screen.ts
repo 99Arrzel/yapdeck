@@ -117,29 +117,16 @@ function validSize(cols: number, rows: number) {
     && cols <= 65535 && rows <= 65535 && cols * rows <= 1_000_000;
 }
 
-const observers = new Map<string, Observer>();
-class Observer {
+export class TerminalView {
   readonly terminal: Terminal;
-  private readonly abort = new AbortController();
   private readonly colors = new Map<number, string>();
   private foreground?: string;
   private background?: string;
-  private ready = Promise.withResolvers<boolean>();
-  private painted = false;
-  private paintTimeout?: ReturnType<typeof setTimeout>;
-  private idleTimeout?: ReturnType<typeof setTimeout>;
-  private cached?: TerminalScreen;
 
-  constructor(private readonly address: string, cols: number, rows: number) {
+  constructor(cols: number, rows: number) {
     const terminal = this.terminal = new Terminal({ cols, rows, scrollback: 0, logLevel: 'off', allowProposedApi: true });
     terminal.unicode.register(unicode);
     terminal.unicode.activeVersion = unicode.version;
-    // Each authoritative Herdr paint ends its screen data with this win32-mode
-    // flag. The paint can span stream frames, so the first DATA frame alone isn't enough.
-    for (const final of ['h', 'l']) terminal.parser.registerCsiHandler({ prefix: '?', final }, params => {
-      if (params.includes(9001)) this.painted = true;
-      return false;
-    });
     terminal.parser.registerOscHandler(4, value => {
       const parts = value.split(';');
       for (let i = 0; i + 1 < parts.length; i += 2) {
@@ -168,6 +155,30 @@ class Observer {
       this.foreground = this.background = undefined;
       return false;
     });
+  }
+
+  readScreen() {
+    return snapshot(this.terminal, this.colors, this.foreground, this.background);
+  }
+}
+
+const observers = new Map<string, Observer>();
+class Observer extends TerminalView {
+  private readonly abort = new AbortController();
+  private ready = Promise.withResolvers<boolean>();
+  private painted = false;
+  private paintTimeout?: ReturnType<typeof setTimeout>;
+  private idleTimeout?: ReturnType<typeof setTimeout>;
+  private cached?: TerminalScreen;
+
+  constructor(private readonly address: string, cols: number, rows: number) {
+    super(cols, rows);
+    // Each authoritative Herdr paint ends its screen data with this win32-mode
+    // flag. The paint can span stream frames, so the first DATA frame alone isn't enough.
+    for (const final of ['h', 'l']) this.terminal.parser.registerCsiHandler({ prefix: '?', final }, params => {
+      if (params.includes(9001)) this.painted = true;
+      return false;
+    });
     this.waitForPaint();
   }
 
@@ -193,7 +204,7 @@ class Observer {
     while (!this.abort.signal.aborted) {
       const ready = this.ready;
       if (!await ready.promise || this.abort.signal.aborted) return;
-      if (ready === this.ready) return this.cached ??= snapshot(this.terminal, this.colors, this.foreground, this.background);
+      if (ready === this.ready) return this.cached ??= this.readScreen();
     }
   }
 

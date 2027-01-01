@@ -170,7 +170,7 @@ function CommandSheet({ device, thread, offline, initial, dismiss, sent }: Props
   const unavailable = offline ? 'Workstation offline.' : thread.blocked ? 'Resolve the pending prompt before running a command.'
     : thread.busy ? 'OMP is working. You can view settings and run commands when it’s idle.' : '';
   const terminalNote = 'Without a terminal, only model and effort changes are available.';
-  const noTerminal = !thread.terminal;
+  const noTerminal = !thread.terminal && !thread.managed;
   const models = useMemo(() => page.kind === 'models' && catalog
     ? modelSections(catalog.models, modelSearch.trim().toLowerCase(), activeSelector, recentByProfile.get(profileKey) ?? []) : [],
   [page.kind, catalog, modelSearch, activeSelector, profileKey]);

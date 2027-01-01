@@ -12,16 +12,18 @@ const shortcuts = [
 ];
 
 export function CommandOutput({ device, thread, name, interaction, dismiss }: {
-  device: Pairing; thread: Thread; name: string; interaction: string; dismiss: () => void;
+  device: Pairing; thread: Thread; name?: string; interaction?: string; dismiss: () => void;
 }) {
   const [error, setError] = useState('');
   const sending = useRef(false);
+  const turn = useRef(thread.turn);
+  const disabled = interaction ? thread.busy : !thread.blocked || turn.current !== thread.turn;
   async function press(key: string) {
     if (sending.current) return;
     sending.current = true;
     setError('');
     try {
-      await post(device, `/sessions/${thread.id}/key`, { interaction, key });
+      await post(device, `/sessions/${thread.id}/key`, { interaction, key, turn: interaction ? undefined : turn.current });
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -31,13 +33,13 @@ export function CommandOutput({ device, thread, name, interaction, dismiss }: {
   return <Modal visible animationType="slide" onRequestClose={dismiss}>
     <SafeAreaView style={s.screen}>
       <View style={[s.frame, styles.frame]}>
-        <Text numberOfLines={1} style={s.title}>/{name}</Text>
+        <Text numberOfLines={1} style={s.title}>{name ? `/${name}` : 'Oh My Pi needs input'}</Text>
         <LiveOutput device={device} thread={thread} wrap={false} openChat={dismiss} />
         {!!error && <Text style={s.error}>{error}</Text>}
         <Text style={s.caption}>These keys go to Oh My Pi. Use Esc to leave a menu.</Text>
         <ScrollView horizontal style={styles.controls} contentContainerStyle={styles.keys}>
           {shortcuts.map(([key, label]) => <Pressable key={key} accessibilityRole="button" accessibilityLabel={`Press ${key}`}
-            disabled={thread.busy} onPress={() => press(key)} style={({ pressed }) => [styles.key, (thread.busy || pressed) && s.disabled]}>
+            disabled={disabled} onPress={() => press(key)} style={({ pressed }) => [styles.key, (disabled || pressed) && s.disabled]}>
             <Text style={[s.body, key === 'enter' && styles.enter]}>{label}</Text>
           </Pressable>)}
         </ScrollView>

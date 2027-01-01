@@ -2,6 +2,7 @@ import { rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { Message, ModelChoice, ModelState, Session, Upload } from '../shared';
 import { socketDir } from './paths';
+import { terminalHost } from './terminalHost';
 import { parsePrompt } from './prompts';
 import { subagentCounts, taskBatch, type TaskEntry } from './subagents';
 
@@ -77,6 +78,8 @@ interface LiveSession {
   requests: Map<string, boolean>;
   photos: Map<string, { token: string; image: Upload }>;
   pending: number;
+  turn: number;
+  host?: string;
   error?: string;
 }
 
@@ -177,11 +180,16 @@ function threadMessages(session: LiveSession): Message[] {
   return messages.reverse();
 }
 
-function snapshot({ id, ctx, pending, error }: LiveSession): Session {
+const profileFlag = process.argv.indexOf('--profile');
+const profile = (profileFlag >= 0 ? process.argv[profileFlag + 1] : process.argv.find(arg => arg.startsWith('--profile='))?.slice(10))
+  ?? process.env.OMP_PROFILE ?? '';
+
+function snapshot({ id, ctx, pending, error, turn, host }: LiveSession): Session {
   return {
     id,
     project: basename(ctx.sessionManager.getCwd()) || 'Workspace',
-    title: ctx.sessionManager.getSessionName() || 'Untitled session',
+    title: ctx.sessionManager.getSessionName() || (host ? `New session · ${id.slice(0, 6)}` : 'Untitled session'),
+    profile, turn, managed: !!host,
     busy: pending > 0 || !ctx.isIdle() || ctx.hasPendingMessages(),
     error,
   };
@@ -216,7 +224,16 @@ export default function yapDeck(pi: ExtensionAPI): void {
         case '/':
         case '/thread': {
           if (request.method !== 'GET') return failure(405, 'Method not allowed', 'GET');
-          const info = { ...snapshot(session), multimedia: true };
+          const { host } = session;
+          const info = { ...snapshot(session), multimedia: true, workspace: session.ctx.sessionManager.getCwd(), host };
+          if (host) {
+            const response = await terminalHost(host, `${session.id}/status`);
+            if (response?.ok) {
+              const status = await response.json() as { busy: boolean; blocked: boolean };
+              info.busy ||= status.busy;
+              info.blocked = status.blocked;
+            }
+          }
           if (pathname === '/') return Response.json(info);
           const { ctx } = session;
           const breakdown = await ctx.getContextBreakdown();
@@ -226,7 +243,7 @@ export default function yapDeck(pi: ExtensionAPI): void {
             thresholdTokens: breakdown.thresholdTokens ?? null,
           };
           return Response.json({
-            ...info, ...currentModel(pi, ctx), workspace: ctx.sessionManager.getCwd(),
+            ...info, ...currentModel(pi, ctx),
             messages: threadMessages(session), context, ...branchActivity(ctx),
           });
         }
@@ -248,7 +265,7 @@ export default function yapDeck(pi: ExtensionAPI): void {
             const model = session.ctx.models.current();
             if (!model || !choice(model).efforts.includes(args)) return failure(400, 'Unsupported effort for this model.');
             pi.setThinkingLevel(args);
-          } else return failure(400, 'This command needs a Herdr terminal.');
+          } else return failure(400, 'This command needs an interactive session.');
           return Response.json({ ok: true });
         }
         case '/ask': {
@@ -309,7 +326,10 @@ export default function yapDeck(pi: ExtensionAPI): void {
     try {
       const id = crypto.randomUUID();
       const path = join(socketDir, `${id}.sock`);
-      const session: LiveSession = { id, ompId: ctx.sessionManager.getSessionId(), ctx, requests: new Map(), photos: new Map(), pending: 0 };
+      const session: LiveSession = {
+        id, ompId: ctx.sessionManager.getSessionId(), ctx, requests: new Map(), photos: new Map(),
+        pending: 0, turn: 0, host: process.env.YAPDECK_HOST,
+      };
       const server = Bun.serve({ unix: path, fetch: request => handle(request, session) });
       active = {
         session,
@@ -321,6 +341,10 @@ export default function yapDeck(pi: ExtensionAPI): void {
           }
         },
       };
+      if (session.host) {
+        const attached = await terminalHost(session.host, 'attach', { id, pid: process.pid });
+        if (!attached?.ok) session.host = undefined;
+      }
     } finally {
       await closing;
     }
@@ -336,7 +360,11 @@ export default function yapDeck(pi: ExtensionAPI): void {
   pi.on('session_branch', start);
   pi.on('session_clear', clearError);
   pi.on('session_shutdown', stop);
-  pi.on('agent_start', clearError);
+  pi.on('agent_start', (event, ctx) => {
+    clearError(event, ctx);
+    const session = active?.session;
+    if (ctx.agent.kind === 'main' && session && isLive(session)) session.turn++;
+  });
   pi.on('agent_end', ({ messages, willContinue }, ctx) => {
     const session = active?.session;
     if (willContinue || ctx.agent.kind !== 'main' || !session || !isLive(session)) return;

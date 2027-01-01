@@ -6,16 +6,28 @@ import { Check, MessageCircle, SquareTerminal, WrapText } from 'lucide-react-nat
 import { color, s } from './ui';
 
 type Display = { live: boolean; wrap: boolean };
-const key = 'yapdeck.display';
+const legacyKey = 'yapdeck.display';
+const displayKey = (origin: string) => `${legacyKey}.${encodeURIComponent(origin).replaceAll('_', '__').replaceAll('%', '_')}`;
 
-export function loadDisplay(): Display {
-  const value = Platform.OS === 'web' ? localStorage.getItem(key) : SecureStore.getItem(key);
-  return value ? JSON.parse(value) : { live: false, wrap: true };
+export function loadDisplay(origin: string): Display {
+  const key = displayKey(origin);
+  const store = Platform.OS === 'web' ? localStorage : SecureStore;
+  const current = store.getItem(key);
+  if (current) return JSON.parse(current);
+  const previous = store.getItem(legacyKey);
+  if (previous) {
+    store.setItem(key, previous);
+    if (Platform.OS === 'web') localStorage.removeItem(legacyKey);
+    else void SecureStore.deleteItemAsync(legacyKey);
+    return JSON.parse(previous);
+  }
+  return { live: false, wrap: true };
 }
 
-type Props = { display: Display; change: (next: Display) => void; dismiss: () => void };
+type Props = { origin: string; display: Display; change: (next: Display) => void; dismiss: () => void };
 
-export function DisplaySettings({ display, change, dismiss }: Props) {
+export function DisplaySettings({ origin, display, change, dismiss }: Props) {
+  const key = displayKey(origin);
   const [error, setError] = useState(false);
   const insets = useSafeAreaInsets();
 
@@ -53,7 +65,7 @@ export function DisplaySettings({ display, change, dismiss }: Props) {
               <Icon size={21} color={selected ? color.lime : color.muted} />
               <View style={styles.details}>
                 <Text style={s.body}>{label}</Text>
-                <Text style={s.caption}>{live ? 'Follow the current Herdr terminal screen.' : 'Show messages and agent status.'}</Text>
+                <Text style={s.caption}>{live ? 'Follow OMP’s terminal as it works.' : 'Show messages and agent status.'}</Text>
               </View>
               {selected && <Check size={20} color={color.lime} />}
             </Pressable>;
@@ -65,7 +77,7 @@ export function DisplaySettings({ display, change, dismiss }: Props) {
           <Switch accessibilityLabel="Wrap long lines" value={display.wrap} onValueChange={wrap => update({ ...display, wrap })}
             trackColor={{ true: color.lime, false: color.line }} />
         </View>}
-        <Text style={s.muted}>Applies to all Herdr sessions on this device, including new ones.</Text>
+        <Text style={s.muted}>Applies to this computer only. Sessions without terminal access use compact chat.</Text>
         {error && <Text style={s.error}>Couldn’t save this preference. It will reset when the app closes.</Text>}
       </View>
     </View>

@@ -1,4 +1,5 @@
 import Constants from 'expo-constants';
+import type { AlertLink } from './computers';
 import { isDevice } from 'expo-device';
 import type { NotificationResponse } from 'expo-notifications';
 import { Linking, Platform } from 'react-native';
@@ -26,21 +27,23 @@ export async function changeAlerts(device: Pairing, enable: boolean) {
   return 'iPhone linked. Look for a test notification.';
 }
 
-export async function listenForAlerts(open: (id: string) => void) {
+export async function listenForAlerts(open: (link: AlertLink) => void) {
   if (!supported) {
     if (Platform.OS !== 'ios') return;
     const follow = (url: string | null | undefined) => {
-      const id = url?.match(/^exps?:\/\/[^/]+\/--\/session\/([a-f0-9-]{36})$/i)?.[1];
-      if (id) open(id);
+      if (!url || !/^exps?:\/\/[^/]+\/--\/session\//i.test(url)) return;
+      const link = new URL(url);
+      const id = link.pathname.match(/^\/--\/session\/([a-f0-9-]{36})$/i)?.[1];
+      if (id) open({ id, origin: link.searchParams.get('origin') ?? undefined });
     };
     follow(await Linking.getInitialURL());
     return Linking.addEventListener('url', event => follow(event.url));
   }
   const notifications = await import('expo-notifications');
   function handle(response: NotificationResponse | null) {
-    const id = response?.notification.request.content.data?.id;
-    if (typeof id === 'string') {
-      open(id);
+    const data = response?.notification.request.content.data;
+    if (typeof data?.id === 'string') {
+      open({ id: data.id, source: typeof data.source === 'string' ? data.source : undefined });
       notifications.clearLastNotificationResponse();
     }
   }

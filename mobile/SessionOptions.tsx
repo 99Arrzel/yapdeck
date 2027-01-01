@@ -2,13 +2,14 @@ import { useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CircleX, MessageCircle, Terminal, X } from 'lucide-react-native';
-import type { Pairing, Session } from '../shared';
+import type { Session } from '../shared';
+import type { Computer } from './computers';
 import { post } from './api';
 import { sessionTab, sessionTitle } from './SessionBrowser';
 import { color, s } from './ui';
 
 type Props = {
-  device: Pairing;
+  device: Computer;
   session: Session;
   space?: string;
   offline: boolean;
@@ -24,7 +25,7 @@ export function SessionOptions({ device, session, space, offline, dismiss, open,
   const [error, setError] = useState('');
   const submitting = useRef(false);
   const insets = useSafeAreaInsets();
-  const location = [space || session.project, sessionTab(session), session.terminal, session.profile || 'Personal'];
+  const location = [device.name, session.terminal && space || session.project, sessionTab(session), session.terminal, session.profile || 'Personal'];
 
   function cancel() {
     if (!submitting.current) dismiss();

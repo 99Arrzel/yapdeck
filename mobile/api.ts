@@ -1,33 +1,10 @@
 import { Platform } from 'react-native';
-import * as SecureStore from 'expo-secure-store';
 import type { AlertPreferences, CommandCatalog, Pairing, Session, Space, Thread } from '../shared';
 
-const storeKey = 'yapdeck.device';
 export type Snapshot = {
   sessions: Session[]; thread?: Thread; push: boolean; spaces: Space[]; profiles: string[];
   alerts: AlertPreferences; desktopAvailable: boolean; activityAvailable: boolean;
 };
-
-export async function saveDevice(pairing: Pairing | null) {
-  if (Platform.OS === 'web') {
-    if (pairing) sessionStorage.setItem(storeKey, JSON.stringify(pairing));
-    else sessionStorage.removeItem(storeKey);
-  } else if (pairing) {
-    await SecureStore.setItemAsync(storeKey, JSON.stringify(pairing), {
-      keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
-    });
-  } else await SecureStore.deleteItemAsync(storeKey);
-}
-
-export async function loadDevice(): Promise<Pairing | null> {
-  if (Platform.OS === 'web' && location.hash) {
-    const code = decodeURIComponent(location.hash.slice(1));
-    history.replaceState(null, '', location.pathname);
-    return pair(code);
-  }
-  const stored = Platform.OS === 'web' ? sessionStorage.getItem(storeKey) : await SecureStore.getItemAsync(storeKey);
-  return stored ? JSON.parse(stored) : null;
-}
 
 export async function pair(code: string): Promise<Pairing> {
   let parsed: Pairing;
@@ -43,9 +20,7 @@ export async function pair(code: string): Promise<Pairing> {
     throw new Error('Scan the code from bun run pair, not the Expo code.');
   }
   const { token } = await post<{ token: string }>(parsed, '/pair');
-  const device = { origin: parsed.origin, token };
-  await saveDevice(device);
-  return device;
+  return { origin: parsed.origin, token };
 }
 
 export async function request(device: Pairing, path: string, opts: RequestInit, timeout = 9000) {
@@ -53,7 +28,7 @@ export async function request(device: Pairing, path: string, opts: RequestInit, 
   const timer = setTimeout(() => controller.abort(), timeout);
   try {
     const response = await fetch(device.origin + path, {
-      ...opts, headers: { Authorization: `Bearer ${device.token}`, ...opts.headers }, signal: controller.signal,
+      ...opts, headers: { Authorization: `Bearer ${device.token}`, ...opts.headers }, signal: controller.signal, redirect: 'error',
     });
     if (!response.ok && response.status !== 304) {
       const message = await response.json().catch(() => null);
@@ -85,6 +60,6 @@ export async function post<T = { ok: boolean }>(device: Pairing, path: string, b
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body ?? {}),
-  }, body && 'images' in body && body.images ? 90_000 : path.endsWith('/command') ? 18_000 : 9000);
+  }, body && 'images' in body && body.images ? 90_000 : path.endsWith('/command') || path === '/sessions' ? 20_000 : 9000);
   return response.json();
 }

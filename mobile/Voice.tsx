@@ -197,8 +197,8 @@ export function Voice({ device, thread, offline, blocked, refresh, lock, command
   }
 
   return <View style={[s.footer, styles.footer]}>
-    {blocked && <Text accessibilityLiveRegion="polite" style={s.error}>
-      This session is waiting on a dialog. Resolve it in Herdr on your workstation before sending.
+    {blocked && !thread.managed && <Text accessibilityLiveRegion="polite" style={s.error}>
+      This session is waiting on a dialog. Resolve it in OMP on your workstation before sending.
     </Text>}
     {!!error && <Text accessibilityLiveRegion="polite" style={s.error}>{error}</Text>}
     {active && <View style={[s.card, styles.recording]}>
