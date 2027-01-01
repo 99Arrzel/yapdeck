@@ -88,7 +88,8 @@ async function check() {
     }
     const subscription = await registration.pushManager.getSubscription();
     if (subscription) {
-      const { enabled: active } = await request('status', { subscription: subscription.toJSON() });
+      const { enabled: active, paused } = await request('status', { subscription: subscription.toJSON() });
+      if (active === true && paused) return show('Paused', 'This phone is linked. Turn on iPhone alerts from the YapDeck bell.', '', 'test');
       if (active === true) return enabled();
       if (active !== false) throw new Error('Invalid alert status');
     }
@@ -141,7 +142,8 @@ async function sendTest() {
     if (!subscription) return check();
     const { ok } = await request('test', { subscription: subscription.toJSON() });
     if (ok !== true) throw new Error('Test not confirmed');
-    enabled('Test alert sent. Look for the YapDeck notification.');
+    await check();
+    if (action === 'test') status.textContent = 'Test alert sent. Look for the YapDeck notification.';
   } catch {
     if (!navigator.onLine) return offline();
     show('Test failed', 'Couldn’t send a test alert. Try again, or use the YapDeck bell to check your setup.', 'error', 'test');

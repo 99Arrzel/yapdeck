@@ -1,9 +1,10 @@
-import { authorize, redeem, revoke, setPush } from './auth';
+import { authorize, redeem, revoke, saveAlerts, setPush } from './auth';
+import { activityAvailable, defaults, desktopAvailable, parsePreferences } from './alertRules';
 import { companion, setupAlerts } from './companion';
 import { testTarget } from './push';
 import { terminalOutput } from './herdr';
 import { serveImage } from './images';
-import { monitor, watch } from './notifications';
+import { monitor, testNotification, watch } from './notifications';
 import { createSession, sessionPhoto, sessionRequest, sessions } from './sessions';
 import { transcribe } from './transcribe';
 
@@ -34,7 +35,9 @@ async function handle(request: Request) {
   if (!device) return problem(401, 'Access revoked. Pair again.');
   if (pathname === '/state' && request.method === 'GET') {
     const state = await sessions(searchParams.get('session'));
-    return snapshot(request, { ...state, push: !!device.push });
+    return snapshot(request, {
+      ...state, push: !!device.push, alerts: device.alerts ?? defaults, desktopAvailable, activityAvailable,
+    });
   }
   const image = pathname.match(/^\/sessions\/([0-9a-f-]{36})\/images\/([0-9a-f-]{36})$/);
   if (image && request.method === 'GET') return serveImage(image[1], image[2]);
@@ -49,6 +52,18 @@ async function handle(request: Request) {
   if (pathname === '/unpair') {
     revoke();
     return Response.json({ ok: true });
+  }
+  if (pathname === '/notification-preferences' || pathname === '/test-notification') {
+    const body = await request.text();
+    if (body.length > 2048) return problem(413, 'Settings request too large.');
+    const current = authorize(token);
+    if (!current) return problem(401, 'Access revoked. Pair again.');
+    const value = JSON.parse(body);
+    if (pathname === '/test-notification') return testNotification(current, value?.channel);
+    const alerts = parsePreferences(value);
+    if (!alerts) return problem(400, 'Check your notification preferences.');
+    if (!saveAlerts(current, alerts)) return problem(401, 'Pairing changed.');
+    return Response.json(alerts);
   }
   if (pathname === '/alerts/setup') return setupAlerts(device);
   if (pathname === '/alerts') {

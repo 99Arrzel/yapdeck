@@ -58,7 +58,10 @@ export async function companion(request: Request, path: string) {
   const active = device?.push;
   const enabled = !!(target && active && typeof active !== 'string' && active.endpoint === target.endpoint &&
     active.keys.auth === target.keys.auth && active.keys.p256dh === target.keys.p256dh);
-  if (path === '/alerts/status') return Response.json({ enabled });
+  if (path === '/alerts/status') {
+    const route = device?.alerts?.phone;
+    return Response.json({ enabled, paused: enabled && !!route && (!route.enabled || !route.events.length) });
+  }
   if (!target) return error(400, 'Use Safari on iPhone or a supported browser for push notifications.');
   if (path === '/alerts/test') {
     if (!device || !enabled) return error(403, 'Enable alerts again from the bell in YapDeck.');

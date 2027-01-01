@@ -1,9 +1,12 @@
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
-import type { Pairing, Session, Space, Thread } from '../shared';
+import type { AlertPreferences, Pairing, Session, Space, Thread } from '../shared';
 
 const storeKey = 'yapdeck.device';
-export type Snapshot = { sessions: Session[]; thread?: Thread; push: boolean; spaces: Space[]; profiles: string[] };
+export type Snapshot = {
+  sessions: Session[]; thread?: Thread; push: boolean; spaces: Space[]; profiles: string[];
+  alerts: AlertPreferences; desktopAvailable: boolean; activityAvailable: boolean;
+};
 
 export async function saveDevice(pairing: Pairing | null) {
   if (Platform.OS === 'web') {

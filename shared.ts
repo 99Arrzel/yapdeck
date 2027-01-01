@@ -43,3 +43,10 @@ export type TerminalSpan = {
 export type TerminalScreen = { text: string; spans?: TerminalSpan[] };
 export type TerminalOutput = TerminalScreen & { activity?: string; images?: Record<string, string> };
 export type Pairing = { origin: string; token: string };
+
+export const alertEvents = ['started', 'completed', 'failed', 'blocked', 'stopped'] as const;
+export type Activity = typeof alertEvents[number];
+export type AlertChannel = 'phone' | 'desktop';
+export type AlertPreferences = Record<AlertChannel, { enabled: boolean; events: readonly Activity[] }> & {
+  quietAtDesk: boolean;
+};

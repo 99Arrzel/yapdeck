@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { PushSubscription } from 'web-push';
+import type { AlertPreferences } from '../shared';
 import { stateDir } from './paths';
 
 const codePath = join(stateDir, 'pairing.json');
@@ -10,7 +11,7 @@ const secret = () => randomBytes(32).toString('hex');
 const hash = (key: string) => createHash('sha256').update(key).digest('hex');
 
 export type Target = string | PushSubscription;
-export type Phone = { digest: string; push?: Target };
+export type Phone = { digest: string; push?: Target; alerts?: AlertPreferences };
 
 function save(path: string, value: object) {
   const temp = `${path}.${process.pid}`;
@@ -50,7 +51,14 @@ export function destination(target?: Target) {
 export function setPush(device: Phone, push?: Target) {
   const current = phone();
   if (current?.digest !== device.digest || destination(current.push) !== destination(device.push)) return false;
-  save(phonePath, { digest: device.digest, push });
+  save(phonePath, { ...current, push });
+  return true;
+}
+
+export function saveAlerts(device: Phone, alerts: AlertPreferences) {
+  const current = phone();
+  if (current?.digest !== device.digest) return false;
+  save(phonePath, { ...current, alerts });
   return true;
 }
 

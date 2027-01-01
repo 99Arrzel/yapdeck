@@ -11,7 +11,7 @@ const supported = Platform.OS === 'ios' && Constants.executionEnvironment !== 's
 export async function changeAlerts(device: Pairing, enable: boolean) {
   if (!enable) {
     await post(device, '/alerts', { push: null });
-    return 'Agent alerts off.';
+    return 'iPhone disconnected. Your PC settings are unchanged.';
   }
   if (!supported) {
     const { path } = await post<{ path: string }>(device, '/alerts/setup');
@@ -23,7 +23,7 @@ export async function changeAlerts(device: Pairing, enable: boolean) {
   if (!permissions.granted) throw new Error('Allow notifications in iPhone Settings to enable alerts.');
   const { data } = await notifications.getExpoPushTokenAsync({ projectId });
   await post(device, '/alerts', { push: data });
-  return 'Agent alerts on. Look for a test notification.';
+  return 'iPhone linked. Look for a test notification.';
 }
 
 export async function listenForAlerts(open: (id: string) => void) {

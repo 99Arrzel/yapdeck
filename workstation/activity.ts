@@ -1,6 +1,4 @@
-import type { Session } from '../shared';
-
-export type Activity = 'started' | 'completed' | 'failed' | 'blocked' | 'stopped';
+import type { Activity, Session } from '../shared';
 
 type Phase = 'idle' | 'working' | 'blocked' | 'failed';
 type Observation = {

@@ -5,7 +5,8 @@ import { Bell, BellRing, Check, ChevronDown, Copy, Ellipsis, Link2Off, Radio, Se
 import * as Clipboard from 'expo-clipboard';
 import type { Pairing, Session, Space, Thread } from '../shared';
 import { post, saveDevice } from './api';
-import { changeAlerts, listenForAlerts } from './alerts';
+import { listenForAlerts } from './alerts';
+import { AlertSettings } from './AlertSettings';
 import { DisplaySettings, loadDisplay } from './DisplaySettings';
 import { LiveOutput } from './LiveOutput';
 import { InlineImage, MessageBody } from './MessageBody';
@@ -98,7 +99,7 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
   const [confirm, setConfirm] = useState(false);
   const [unpairing, setUnpairing] = useState(false);
   const [notice, setNotice] = useState('');
-  const [alertsBusy, setAlertsBusy] = useState(false);
+  const [alertsOpen, setAlertsOpen] = useState(false);
   const composing = useRef(false);
   const revoking = useRef(false);
   const lock = useCallback((value: boolean) => {
@@ -108,6 +109,7 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
   const selected = selection?.id ?? null;
   const compact = keyboardOpen && screen.kind === 'session';
   const { state, offline, refresh } = useSessions(device, selected);
+  const alertsOn = state?.alerts && ((state.push && state.alerts.phone.enabled) || (state.desktopAvailable && state.alerts.desktop.enabled));
   const [requested, setRequested] = useState<string>();
   const [last, setLast] = useState<Thread>();
   const [delayed, setDelayed] = useState<string>();
@@ -123,9 +125,6 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
   const openingNew = !thread && !!selection?.fresh;
   const launchDelayed = openingNew && delayed === selected;
   useEffect(() => { if (current) setLast(current); }, [current]);
-  useEffect(() => {
-    if (state?.push) setNotice('Agent alerts on for starts, finishes, errors and requests for input.');
-  }, [state?.push]);
   useEffect(() => {
     // A pane can also be closed from the desktop. Don't discard an in-flight recording.
     if (!state || offline || locked || options || !selected || last?.id !== selected || summary) return;
@@ -144,7 +143,7 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
     return () => { void subscription.then(listener => listener?.remove()); };
   }, []);
   useEffect(() => {
-    if (!requested || !state || offline || locked || options || settings || composing.current || unpairing || revoking.current || screen.kind === 'new') return;
+    if (!requested || !state || offline || locked || options || settings || alertsOpen || composing.current || unpairing || revoking.current || screen.kind === 'new') return;
     if (state.sessions.some(session => session.id === requested)) {
       select({ id: requested, fresh: false });
       setScreen({ kind: 'session' });
@@ -152,7 +151,7 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
       setNotice('');
     } else setNotice('The session for this alert has closed.');
     setRequested(undefined);
-  }, [state, offline, locked, options, settings, requested, unpairing, screen.kind]);
+  }, [state, offline, locked, options, settings, alertsOpen, requested, unpairing, screen.kind]);
 
   function open(id: string, fresh: boolean) {
     if (composing.current || revoking.current) return;
@@ -191,19 +190,6 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
     setNotice('');
   }
 
-  async function toggleAlerts() {
-    setAlertsBusy(true);
-    setNotice('');
-    try {
-      setNotice(await changeAlerts(device, !state?.push));
-      refresh();
-    } catch (e) {
-      setNotice((e as Error).message);
-    } finally {
-      setAlertsBusy(false);
-    }
-  }
-
   async function unpair() {
     if (composing.current || revoking.current) return;
     if (!confirm) { setConfirm(true); return; }
@@ -229,10 +215,10 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
         <Pressable accessibilityRole="button" accessibilityLabel="Settings" style={s.iconButton} onPress={() => setSettings(true)}>
           <Settings color={color.white} size={21} />
         </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel={state?.push ? 'Disable agent alerts' : 'Enable agent alerts'}
-          accessibilityHint="Get notified when an agent starts, finishes, fails or needs input."
-          style={s.iconButton} disabled={alertsBusy || unpairing || !!offline || !state} onPress={toggleAlerts}>
-          {alertsBusy ? <ActivityIndicator color={color.lime} /> : state?.push ? <BellRing size={20} color={color.lime} /> : <Bell size={20} color={color.white} />}
+        <Pressable accessibilityRole="button" accessibilityLabel="Notification settings"
+          accessibilityHint="Choose alerts for iPhone and PC."
+          style={s.iconButton} disabled={unpairing || !state?.alerts} onPress={() => setAlertsOpen(true)}>
+          {alertsOn ? <BellRing size={20} color={color.lime} /> : <Bell size={20} color={color.white} />}
         </Pressable>
         {screen.kind === 'session' && summary && <Pressable accessibilityRole="button" accessibilityLabel="Session options"
           style={[s.iconButton, locked && s.disabled]} disabled={locked} onPress={() => showOptions(summary)}>
@@ -241,6 +227,7 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
       </View>
     </View>}
     {settings && <DisplaySettings display={display} change={setDisplay} dismiss={() => setSettings(false)} />}
+    {alertsOpen && state && <AlertSettings device={device} state={state} offline={!!offline} refresh={refresh} dismiss={() => setAlertsOpen(false)} />}
     {options && <SessionOptions device={device} session={options} offline={!!offline}
       space={spaces.find(space => space.id === options.spaceId)?.name}
       dismiss={() => setOptions(undefined)} closed={pending => closed(options.id, pending)}
