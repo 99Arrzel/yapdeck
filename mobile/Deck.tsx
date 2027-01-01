@@ -1,14 +1,24 @@
-import { type ComponentRef, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
-import { Bell, BellRing, Check, ChevronDown, ChevronRight, Link2Off, Radio, X } from 'lucide-react-native';
-import type { Pairing, Thread } from '../shared';
+import { type ComponentRef, useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Bell, BellRing, ChevronDown, Link2Off, Radio, X } from 'lucide-react-native';
+import type { Pairing, Session, Space, Thread } from '../shared';
 import { post, saveDevice } from './api';
 import { changeAlerts, listenForAlerts } from './alerts';
+import { NewSession } from './NewSession';
+import { SessionBrowser, SessionStatus, sessionTab, sessionTitle } from './SessionBrowser';
 import { useSessions } from './useSessions';
 import { Voice } from './Voice';
 import { Brand, color, s } from './ui';
 
-function Chat({ thread, composing }: { thread: Thread; composing: boolean }) {
+const noSpaces: Space[] = [];
+const noSessions: Session[] = [];
+const noProfiles: string[] = [];
+
+type Screen = { kind: 'browser' } | { kind: 'new'; spaceId: string; spaceLabel: string } | { kind: 'session' };
+
+function Chat({ thread, composing, blocked, offline }: { thread: Thread; composing: boolean; blocked: boolean; offline: boolean }) {
+  const canAsk = !blocked && !offline;
+  const working = canAsk && thread.busy;
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const pinned = useRef(true);
   return <ScrollView ref={scroll} style={{ flex: 1 }} showsVerticalScrollIndicator={false}
@@ -17,10 +27,10 @@ function Chat({ thread, composing }: { thread: Thread; composing: boolean }) {
     onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) => {
       pinned.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 80;
     }} scrollEventThrottle={100}>
-    {!thread.messages.length && !thread.busy && !composing && <View style={s.center}>
+    {!thread.messages.length && !working && !composing && <View style={s.center}>
       <Radio size={40} color={color.lime} />
-      <Text style={s.title}>What should we work on?</Text>
-      <Text style={s.note}>Tap Ask agent, speak, then review your words before sending.</Text>
+      <Text style={s.title}>{canAsk ? 'What should we work on?' : 'No messages yet'}</Text>
+      {canAsk && <Text style={s.note}>Speak a prompt, then review your words before sending.</Text>}
     </View>}
     {thread.messages.map(message => {
       const user = message.role === 'user';
@@ -32,38 +42,80 @@ function Chat({ thread, composing }: { thread: Thread; composing: boolean }) {
         <Text selectable style={s.body}>{user ? message.text.replace(/^\[dictated\]\s*/, '') : message.text}</Text>
       </View>;
     })}
-    {thread.busy && <View style={s.row}><ActivityIndicator color={color.lime} /><Text style={s.muted}>Agent working…</Text></View>}
+    {working && <View style={s.row}><ActivityIndicator color={color.lime} /><Text style={s.muted}>Agent working…</Text></View>}
     {!!thread.error && <Text style={s.error}>{thread.error}</Text>}
   </ScrollView>;
 }
 
 export function Deck({ device, disconnect }: { device: Pairing; disconnect: () => void }) {
-  const [selected, select] = useState<string | null>(null);
-  const [picker, showPicker] = useState(false);
-  const [locked, lock] = useState(false);
+  const [selection, select] = useState<{ id: string; fresh: boolean }>();
+  const [screen, setScreen] = useState<Screen>({ kind: 'browser' });
+  const [locked, setLocked] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  const [unpairing, setUnpairing] = useState(false);
   const [notice, setNotice] = useState('');
   const [alertsBusy, setAlertsBusy] = useState(false);
+  const composing = useRef(false);
+  const revoking = useRef(false);
+  const lock = useCallback((value: boolean) => {
+    composing.current = value;
+    setLocked(value);
+  }, []);
+  const selected = selection?.id ?? null;
   const { state, offline, refresh } = useSessions(device, selected);
   const [requested, setRequested] = useState<string>();
   const [last, setLast] = useState<Thread>();
+  const [delayed, setDelayed] = useState<string>();
   const current = state?.thread?.id === selected ? state.thread : undefined;
-  const thread = current || (last?.id === selected ? last : undefined);
+  const thread = current ?? (last?.id === selected ? last : undefined);
+  const summary = state?.sessions.find(session => session.id === selected);
+  const session = summary ?? thread;
+  const heading = session ? sessionTitle(session) : 'Session';
+  const context = session && (sessionTab(session) || session.project);
+  const blocked = !!(summary?.blocked ?? thread?.blocked);
+  const unavailable = !!offline || !current;
+  const spaces = state?.spaces ?? noSpaces;
+  const openingNew = !thread && !!selection?.fresh;
+  const launchDelayed = openingNew && delayed === selected;
   useEffect(() => { if (current) setLast(current); }, [current]);
+  useEffect(() => {
+    if (!openingNew || !selected) return;
+    const timer = setTimeout(() => setDelayed(selected), 15_000);
+    return () => clearTimeout(timer);
+  }, [openingNew, selected]);
   useEffect(() => {
     const subscription = listenForAlerts(setRequested);
     return () => { void subscription.then(listener => listener?.remove()); };
   }, []);
   useEffect(() => {
-    if (!state || locked) return;
-    if (requested) {
-      if (state.sessions.some(session => session.id === requested)) {
-        select(requested);
-        showPicker(false);
-      } else setNotice('The session for this alert has closed.');
-      setRequested(undefined);
-    } else if (!selected && state.sessions.length === 1) select(state.sessions[0].id);
-  }, [state, locked, requested, selected]);
+    if (!requested || !state || offline || locked || composing.current || unpairing || revoking.current || screen.kind === 'new') return;
+    if (state.sessions.some(session => session.id === requested)) {
+      select({ id: requested, fresh: false });
+      setScreen({ kind: 'session' });
+      setConfirm(false);
+      setNotice('');
+    } else setNotice('The session for this alert has closed.');
+    setRequested(undefined);
+  }, [state, offline, locked, requested, unpairing, screen.kind]);
+
+  function open(id: string, fresh: boolean) {
+    if (composing.current || revoking.current) return;
+    select({ id, fresh });
+    setScreen({ kind: 'session' });
+    setConfirm(false);
+    setNotice('');
+    setRequested(undefined);
+    if (fresh || id === selected) refresh();
+  }
+
+  function browse() {
+    if (composing.current) {
+      setNotice('Finish or discard your voice draft, or wait for the current action to finish, before switching sessions.');
+      return;
+    }
+    setScreen({ kind: 'browser' });
+    setNotice('');
+  }
 
   async function toggleAlerts() {
     setAlertsBusy(true);
@@ -80,73 +132,109 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
   }
 
   async function unpair() {
+    if (composing.current || revoking.current) return;
     if (!confirm) { setConfirm(true); return; }
-    if (!offline) {
-      try { await post(device, '/unpair'); }
-      catch (e) { setNotice((e as Error).message); return; }
+    revoking.current = true;
+    setUnpairing(true);
+    try {
+      if (!offline) await post(device, '/unpair');
+      await saveDevice(null);
+      disconnect();
+    } catch (e) {
+      setNotice((e as Error).message);
+    } finally {
+      revoking.current = false;
+      setUnpairing(false);
     }
-    await saveDevice(null);
-    disconnect();
   }
 
-  const choose = picker || !thread;
   return <View style={s.frame}>
     <View style={s.header}>
       <Brand />
       <Pressable accessibilityRole="button" accessibilityLabel={state?.push ? 'Disable reply alerts' : 'Enable reply alerts'}
-        style={s.iconButton} disabled={alertsBusy || !!offline || !state} onPress={toggleAlerts}>
+        style={s.iconButton} disabled={alertsBusy || unpairing || !!offline || !state} onPress={toggleAlerts}>
         {alertsBusy ? <ActivityIndicator color={color.lime} /> : state?.push ? <BellRing size={20} color={color.lime} /> : <Bell size={20} color={color.white} />}
       </Pressable>
     </View>
-    {!!offline && <Text style={s.error}>{offline}</Text>}
-    {!!notice && <Pressable style={[s.card, s.between, { marginBottom: 12 }]} onPress={() => setNotice('')}>
-      <Text style={[s.muted, { flex: 1 }]}>{notice}</Text><X color={color.muted} size={18} />
+    {!!offline && <Text accessibilityLiveRegion="polite" style={s.error}>{offline}</Text>}
+    {!!notice && <Pressable accessibilityRole="button" accessibilityHint="Dismisses this message"
+      style={[s.card, s.between, styles.notice]} onPress={() => setNotice('')}>
+      <Text accessibilityLiveRegion="polite" style={[s.muted, styles.details]}>{notice}</Text><X color={color.muted} size={18} />
     </Pressable>}
-    {choose ? <>
-      <View style={[s.between, { paddingVertical: 16 }]}>
-        <Text style={s.title}>Live sessions</Text>
-        {thread && <Pressable hitSlop={12} accessibilityLabel="Close sessions" onPress={() => showPicker(false)}><X color={color.white} /></Pressable>}
+    {screen.kind === 'new' ? <NewSession device={device}
+      space={spaces.find(space => space.id === screen.spaceId)} spaceLabel={screen.spaceLabel}
+      profiles={state?.profiles ?? noProfiles} offline={!!offline} onClose={browse} onCreated={id => open(id, true)} />
+    : screen.kind === 'browser' ? <>
+      <View style={[s.between, styles.browserHeader]}>
+        <Text accessibilityRole="header" style={styles.heading}>Live sessions</Text>
+        {selected && <Pressable accessibilityRole="button" accessibilityLabel="Return to selected session" disabled={unpairing}
+          hitSlop={{ left: 8, right: 8 }} style={styles.textButton} onPress={() => {
+            if (revoking.current) return;
+            setScreen({ kind: 'session' });
+            setConfirm(false);
+          }}>
+          <Text style={styles.link}>Done</Text>
+        </Pressable>}
       </View>
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ flexGrow: 1, gap: 12 }}>
-        {!state && !offline && <ActivityIndicator color={color.lime} />}
-        {state?.sessions.length === 0 && <View style={s.center}>
-          <Radio size={40} color={color.lime} />
-          <Text style={s.title}>Waiting for OMP</Text>
-          <Text style={s.note}>Start OMP with the YapDeck extension in a Herdr pane. It will appear here.</Text>
-        </View>}
-        {state?.sessions.map(session => <Pressable key={session.id} accessibilityRole="button"
-          style={({ pressed }) => [s.card, s.between, pressed && s.pressed]}
-          onPress={() => { select(session.id); showPicker(false); setConfirm(false); setNotice(''); }}>
-          <View style={{ flex: 1, gap: 6 }}>
-            <Text style={s.label}>{session.project} · {session.busy ? 'WORKING' : 'READY'}</Text>
-            <Text numberOfLines={2} style={s.body}>{session.title}</Text>
-            <Text style={s.caption}>Session {session.id.slice(0, 6)}</Text>
-          </View>
-          {session.id === selected ? <Check color={color.lime} /> : <ChevronRight color={color.muted} />}
-        </Pressable>)}
-      </ScrollView>
+      <SessionBrowser spaces={spaces} sessions={state?.sessions ?? noSessions} selected={selected} offline={!!offline}
+        loading={!state && !offline} disabled={unpairing} onSelect={id => open(id, false)} onNew={(space, number) => {
+          if (revoking.current) return;
+          setConfirm(false);
+          setNotice('');
+          setScreen({ kind: 'new', spaceId: space.id, spaceLabel: `Space ${number} · ${space.name}` });
+        }} />
       <View style={s.footer}>
         <Text numberOfLines={1} style={s.caption}>{device.origin}</Text>
         <View style={s.between}>
-          <Pressable onPress={unpair} style={[s.row, { minHeight: 44 }]}>
-            <Link2Off size={17} color={color.red} /><Text style={{ color: color.red }}>{confirm ? (offline ? 'Forget on this phone' : 'Confirm unpair') : 'Unpair device'}</Text>
+          <Pressable accessibilityRole="button" disabled={unpairing} onPress={unpair} style={[s.row, styles.textButton]}>
+            {unpairing ? <ActivityIndicator color={color.red} /> : <Link2Off size={17} color={color.red} />}
+            <Text style={styles.unpair}>{unpairing ? 'Unpairing…' : confirm ? (offline ? 'Forget on this phone' : 'Confirm unpair') : 'Unpair device'}</Text>
           </Pressable>
-          {confirm && <Pressable onPress={() => setConfirm(false)} hitSlop={10}><Text style={s.muted}>Cancel</Text></Pressable>}
+          {confirm && !unpairing && <Pressable accessibilityRole="button" onPress={() => setConfirm(false)} hitSlop={10}>
+            <Text style={s.muted}>Cancel</Text>
+          </Pressable>}
         </View>
         {confirm && !!offline && <Text style={s.muted}>Revoke access on Linux with bun run pair --revoke.</Text>}
       </View>
     </> : <>
-      <Pressable accessibilityRole="button" accessibilityLabel="Switch session" disabled={locked}
-        style={[s.card, s.between]} onPress={() => showPicker(true)}>
-        <View style={{ flex: 1, gap: 5 }}>
-          <Text numberOfLines={1} style={s.label}>{thread.project} · {offline || !current ? 'OFFLINE' : thread.busy ? 'WORKING' : 'READY'}</Text>
-          <Text style={s.title} numberOfLines={1}>{thread.title}</Text>
+      <Pressable accessibilityRole="button" accessibilityLabel={session ? `Switch session, current session ${heading}` : 'Switch session'}
+        accessibilityHint={locked ? 'Finish your voice draft or current action before switching.' : 'Opens live sessions'}
+        style={({ pressed }) => [s.card, s.between, pressed && s.pressed]} onPress={browse}>
+        <View style={styles.details}>
+          <Text style={s.title} numberOfLines={1}>{heading}</Text>
+          {session && <View style={styles.sessionMeta}>
+            <SessionStatus session={session} offline={unavailable} />
+            <Text style={s.caption} numberOfLines={1}>{context ? `${context} · ` : ''}{session.profile || 'Personal'}</Text>
+          </View>}
         </View>
-        {!locked && <ChevronDown color={color.muted} size={20} />}
+        <View style={s.row}>
+          <Text style={[styles.link, locked && s.muted]}>Sessions</Text><ChevronDown color={locked ? color.muted : color.lime} size={17} />
+        </View>
       </Pressable>
-      {!current && !offline && <Text style={s.error}>Session unavailable. Choose another session above.</Text>}
-      <Chat key={thread.id} thread={thread} composing={locked} />
-      <Voice key={`voice-${thread.id}`} device={device} thread={thread} offline={!!offline || !current} refresh={refresh} lock={lock} />
+      {thread ? <>
+        {!current && !offline && <Text style={s.error}>Session unavailable. Open Sessions to choose another.</Text>}
+        <Chat key={thread.id} thread={thread} composing={locked} blocked={blocked} offline={unavailable} />
+        <Voice key={`voice-${thread.id}`} device={device} thread={thread} offline={unavailable} blocked={blocked} refresh={refresh} lock={lock} />
+      </> : <View style={s.center}>
+        {!offline && !launchDelayed && (openingNew || !!summary) && <ActivityIndicator color={color.lime} />}
+        <Text accessibilityRole="header" style={s.title}>{offline ? 'Workstation offline' :
+          launchDelayed ? 'OMP hasn’t appeared yet' : openingNew ? 'Starting OMP…' : summary ? 'Opening session…' : 'Session unavailable'}</Text>
+        <Text accessibilityLiveRegion="polite" style={s.note}>{offline ? 'Waiting for the workstation to reconnect.' :
+          launchDelayed ? 'Check the new tab in Herdr, or return to Sessions. The conversation will still open here if it becomes available.' :
+          openingNew ? 'The new session will open here when it’s ready.' :
+          summary ? 'Loading the conversation from your workstation.' : 'Open Sessions to choose another.'}</Text>
+      </View>}
     </>}
   </View>;
 }
+
+const styles = StyleSheet.create({
+  details: { flex: 1, gap: 3 },
+  browserHeader: { minHeight: 56, marginBottom: 12 },
+  heading: { color: color.white, fontSize: 30, fontWeight: '700', letterSpacing: -0.9 },
+  textButton: { minHeight: 44, justifyContent: 'center' },
+  link: { color: color.lime, fontSize: 14, fontWeight: '600' },
+  notice: { marginBottom: 12 },
+  unpair: { color: color.red },
+  sessionMeta: { gap: 1 },
+});

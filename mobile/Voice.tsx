@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ScrollView, Text, View } from 'react-native';
 import { Check, Mic, Send, Square, Volume2, VolumeX, X } from 'lucide-react-native';
 import * as Speech from 'expo-speech';
@@ -9,10 +9,10 @@ import { useRecorder } from './useRecorder';
 import { Action, Signal, color, s } from './ui';
 
 type Props = {
-  device: Pairing; thread: Thread; offline: boolean; refresh: () => void; lock: (locked: boolean) => void;
+  device: Pairing; thread: Thread; offline: boolean; blocked: boolean; refresh: () => void; lock: (locked: boolean) => void;
 };
 
-export function Voice({ device, thread, offline, refresh, lock }: Props) {
+export function Voice({ device, thread, offline, blocked, refresh, lock }: Props) {
   const [draft, setDraft] = useState<{ text: string; id: string }>();
   const [pending, setPending] = useState('');
   const [error, setError] = useState('');
@@ -36,12 +36,14 @@ export function Voice({ device, thread, offline, refresh, lock }: Props) {
   const recorder = useRecorder(transcribe, setError);
   const active = recorder.phase !== 'idle';
   const locked = active || !!pending || !!draft;
-  useEffect(() => { lock(locked); }, [locked, lock]);
+  const unavailable = offline || blocked;
+  useLayoutEffect(() => { lock(locked); });
   useEffect(() => () => { void Speech.stop(); }, []);
 
   async function deliver(action: 'ask' | 'stop') {
-    if (sending.current) return;
+    if (unavailable || sending.current || (action === 'ask' && !draft)) return;
     sending.current = true;
+    lock(true);
     setPending(action === 'ask' ? 'Sending…' : 'Stopping…');
     setError('');
     try {
@@ -70,6 +72,9 @@ export function Voice({ device, thread, offline, refresh, lock }: Props) {
   }
 
   return <View style={s.footer}>
+    {blocked && <Text accessibilityLiveRegion="polite" style={s.error}>
+      This session is waiting on a dialog. Resolve it in Herdr on your workstation before sending.
+    </Text>}
     {!!error && <Text style={s.error}>{error}</Text>}
     {draft && <View style={s.card}>
       <Text style={s.label}>YOUR TRANSCRIPT</Text>
@@ -88,11 +93,18 @@ export function Voice({ device, thread, offline, refresh, lock }: Props) {
         <Action label="Review" disabled={recorder.phase !== 'recording'} onPress={recorder.finish} icon={<Check color={color.ink} />} />
       </> : draft ? <>
         <Action compact label="Discard transcript" onPress={() => { setDraft(undefined); setError(''); }} icon={<X color={color.white} />} />
-        <Action label={thread.busy ? 'Steer agent' : 'Send to agent'} disabled={offline} onPress={() => deliver('ask')} icon={<Send size={21} color={color.ink} />} />
+        <Action label={thread.busy && !blocked ? 'Steer agent' : 'Send to agent'} disabled={unavailable}
+          onPress={() => deliver('ask')} icon={<Send size={21} color={color.ink} />} />
       </> : <>
-        <Action label={thread.busy ? 'Steer agent' : 'Ask agent'} disabled={offline} icon={<Mic color={color.ink} />}
-          onPress={() => { setError(''); if (reading) read(); recorder.start(); }} />
-        {thread.busy && !reading ? <Action compact label="Stop agent" icon={<Square size={21} fill={color.red} color={color.red} />}
+        <Action label={thread.busy && !blocked ? 'Steer agent' : 'Ask agent'} disabled={unavailable} icon={<Mic color={color.ink} />}
+          onPress={() => {
+            if (unavailable) return;
+            lock(true);
+            setError('');
+            if (reading) read();
+            recorder.start();
+          }} />
+        {thread.busy && !blocked && !reading ? <Action compact label="Stop agent" icon={<Square size={21} fill={color.red} color={color.red} />}
           disabled={offline} onPress={() => deliver('stop')} />
           : <Action compact label={reading ? 'Stop reading' : 'Read latest reply aloud'} disabled={!reply}
             icon={reading ? <VolumeX color={color.lime} /> : <Volume2 color={color.white} />} onPress={read} />}

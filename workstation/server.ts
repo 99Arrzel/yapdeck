@@ -1,6 +1,6 @@
 import { authorize, redeem, revoke, setPush } from './auth';
 import { monitor, watch } from './notifications';
-import { sessionRequest, sessions } from './sessions';
+import { createSession, sessionRequest, sessions } from './sessions';
 import { transcribe } from './transcribe';
 
 const preview = 'http://localhost:8081';
@@ -49,6 +49,12 @@ async function handle(request: Request) {
     } finally {
       decoding = false;
     }
+  }
+  if (pathname === '/sessions') {
+    const body = await request.text();
+    if (body.length > 2048) return problem(413, 'Session request too large.');
+    if (!authorize(token)) return problem(401, 'Access revoked.');
+    return createSession(body);
   }
   const match = pathname.match(/^\/sessions\/([0-9a-f-]{36})\/(ask|stop)$/);
   if (match) {
