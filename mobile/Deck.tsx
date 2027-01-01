@@ -1,8 +1,7 @@
 import { type ComponentRef, useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Bell, BellRing, Check, ChevronDown, Copy, Ellipsis, Link2Off, Radio, Settings, X } from 'lucide-react-native';
-import * as Clipboard from 'expo-clipboard';
+import { Bell, BellRing, ChevronDown, Ellipsis, Link2Off, Radio, Settings, X } from 'lucide-react-native';
 import type { Pairing, Session, Space, Thread } from '../shared';
 import { post, saveDevice } from './api';
 import { listenForAlerts } from './alerts';
@@ -16,30 +15,13 @@ import { SessionBrowser, SessionStatus, sessionTab, sessionTitle } from './Sessi
 import { SessionOptions } from './SessionOptions';
 import { useSessions } from './useSessions';
 import { Voice } from './Voice';
-import { Brand, color, s } from './ui';
+import { Brand, color, CopyButton, s } from './ui';
 
 const noSpaces: Space[] = [];
 const noSessions: Session[] = [];
 const noProfiles: string[] = [];
 
 type Screen = { kind: 'browser' } | { kind: 'new'; spaceId: string; spaceLabel: string } | { kind: 'session' };
-
-function CopyMessage({ text }: { text: string }) {
-  const [status, setStatus] = useState('');
-  useEffect(() => {
-    if (!status) return;
-    const timer = setTimeout(() => setStatus(''), 1800);
-    return () => clearTimeout(timer);
-  }, [status]);
-  return <Pressable accessibilityRole="button" accessibilityLabel={status || 'Copy message'} hitSlop={10}
-    style={styles.copy} onPress={async () => {
-      const ok = await Clipboard.setStringAsync(text).catch(() => false);
-      setStatus(ok ? 'Copied' : 'Copy failed');
-    }}>
-    {status === 'Copied' ? <Check size={16} color={color.lime} /> : status ?
-      <Text style={s.caption}>{status}</Text> : <Copy size={15} color={color.muted} />}
-  </Pressable>;
-}
 
 function Chat({ device, thread, composing, blocked, offline }: {
   device: Pairing; thread: Thread; composing: boolean; blocked: boolean; offline: boolean;
@@ -68,7 +50,7 @@ function Chat({ device, thread, composing, blocked, offline }: {
         <View style={s.row}>
           <Text style={[s.label, user && { color: color.muted }]}>{user ? 'YOU' : 'OMP'}</Text>
           <Text style={s.caption}>{new Date(message.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</Text>
-          {!!text && <CopyMessage text={text} />}
+          {!!text && <CopyButton label="Copy message" text={text} />}
         </View>
         {user ? <>
           {message.photos?.map((photo, i) => <InlineImage key={photo} device={device} session={thread.id}
@@ -320,7 +302,6 @@ function Conversation({ live, wrap, ...props }: Parameters<typeof Chat>[0] & { l
 }
 
 const styles = StyleSheet.create({
-  copy: { alignItems: 'flex-end', justifyContent: 'center', minWidth: 28, minHeight: 24, marginLeft: 'auto' },
   compact: { paddingVertical: 8, minHeight: 44 },
   bubble: { maxWidth: '91%', alignSelf: 'flex-end', borderBottomRightRadius: 5 },
   photoBubble: { width: '91%' },

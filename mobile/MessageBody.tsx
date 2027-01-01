@@ -5,7 +5,8 @@ import { ImageOff, X, ZoomIn, ZoomOut } from 'lucide-react-native';
 import { imageRefs } from '../media';
 import type { Pairing, TerminalSpan, Thread } from '../shared';
 import { request } from './api';
-import { richBlocks } from './richBlocks';
+import { replyParts } from './reply';
+import { Markdown } from './Markdown';
 import { MessageTable } from './MessageTable';
 import { Diagram } from './Diagrams';
 import { color, s } from './ui';
@@ -98,7 +99,7 @@ interface Props {
   spans?: TerminalSpan[];
 }
 
-// Parse image references only. Arbitrary markup and scripts are never interpreted.
+// Only chat prose gets Markdown formatting. Terminal spans use original character offsets.
 export const MessageBody = memo(function MessageBody({ device, session, images, text, terminal, spans }: Props) {
   const nodes: ReactNode[] = [];
   let cursor = 0;
@@ -121,10 +122,10 @@ export const MessageBody = memo(function MessageBody({ device, session, images, 
       index++;
     }
     if (cursor < end) runs.push(text.slice(cursor, end));
-    nodes.push(<Text selectable key={`text-${from}`} allowFontScaling={!terminal} style={terminal ? styles.output : s.body}>{runs}</Text>);
+    nodes.push(<Text selectable key={`text-${from}`} allowFontScaling={false} style={styles.output}>{runs}</Text>);
     cursor = end;
   }
-  const refs = imageRefs(text);
+  const refs = terminal ? imageRefs(text) : [];
   // Herdr can replay the occupied cells of a Kitty graphic without its bytes.
   // Recover images from the same conversation, not arbitrary files on the host.
   if (terminal && text.includes('\ufffc')) {
@@ -135,20 +136,21 @@ export const MessageBody = memo(function MessageBody({ device, session, images, 
       refs.push({ start: i, end: i + 1, src: ref?.src ?? '', alt: ref?.alt ?? '' });
     }
   }
-  const blocks = terminal ? [] : richBlocks(text);
-  const parts = blocks.length ? [...refs, ...blocks] : refs;
-  if (parts.length > 1) parts.sort((a, b) => a.start - b.start);
-  for (const ref of parts) {
-    if (ref.start < cursor) continue;
-    append(ref.start);
+  if (refs.length > 1) refs.sort((a, b) => a.start - b.start);
+  for (const ref of terminal ? refs : replyParts(text)) {
+    if (terminal) {
+      if (ref.start < cursor) continue;
+      append(ref.start);
+    }
     if ('type' in ref) {
-      if (ref.type === 'table') {
+      if (ref.type === 'markdown') {
+        nodes.push(<Markdown key={`md-${ref.start}`} tokens={ref.tokens} />);
+      } else if (ref.type === 'table') {
         nodes.push(<MessageTable key={`table-${ref.start}`} headers={ref.headers} rows={ref.rows} />);
       } else {
         nodes.push(<Diagram key={`diagram-${ref.start}`} source={ref.source}
           render={uri => <InlineImage device={device} session={session} src={uri} alt="Diagram" />} />);
       }
-      cursor = ref.end;
       continue;
     }
     const registry = images && Object.hasOwn(images, ref.src) ? images : terminal?.images;
@@ -157,13 +159,13 @@ export const MessageBody = memo(function MessageBody({ device, session, images, 
       src={ref.src} alt={ref.alt} token={token} />);
     cursor = ref.end;
   }
-  append(text.length);
+  if (terminal) append(text.length);
   return <View style={terminal ? undefined : styles.message}>{nodes}</View>;
 });
 
 const styles = StyleSheet.create({
   output: { fontFamily: 'YapDeckMono', fontSize: 13, lineHeight: 17, color: color.white },
-  message: { gap: 6 },
+  message: { gap: 12 },
   preview: { width: '100%', maxHeight: 460, borderRadius: 10, backgroundColor: color.panel },
   close: { position: 'absolute', right: 16 },
   zoom: { position: 'absolute', right: 70 },

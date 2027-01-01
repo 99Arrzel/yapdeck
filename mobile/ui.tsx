@@ -1,12 +1,30 @@
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
-import { AudioLines } from 'lucide-react-native';
+import { AudioLines, Check, Copy } from 'lucide-react-native';
+import * as Clipboard from 'expo-clipboard';
 import Svg, { Circle, Line } from 'react-native-svg';
 
 export const color = {
   bg: '#101215', panel: '#1b1e23', raised: '#252930', line: '#30343a', white: '#f6f7f1', muted: '#a3a9b2',
   lime: '#d0fc78', ink: '#18210b', red: '#ff927d',
 };
+
+export function CopyButton({ text, label }: { text: string; label: string }) {
+  const [status, setStatus] = useState('');
+  useEffect(() => {
+    if (!status) return;
+    const timer = setTimeout(() => setStatus(''), 1800);
+    return () => clearTimeout(timer);
+  }, [status]);
+  return <Pressable accessibilityRole="button" accessibilityLabel={status || label} hitSlop={10}
+    style={s.copy} onPress={async () => {
+      const ok = await Clipboard.setStringAsync(text).catch(() => false);
+      setStatus(ok ? 'Copied' : 'Copy failed');
+    }}>
+    {status === 'Copied' ? <Check size={16} color={color.lime} /> : status ?
+      <Text style={s.caption}>{status}</Text> : <Copy size={15} color={color.muted} />}
+  </Pressable>;
+}
 
 export function Brand() {
   return <View style={s.row}>
@@ -44,6 +62,7 @@ export function Action({ label, icon, onPress, disabled, busy, compact }: Action
 
 export const s = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
+  copy: { alignItems: 'flex-end', justifyContent: 'center', minWidth: 28, minHeight: 24, marginLeft: 'auto' },
   frame: { flex: 1, width: '100%', maxWidth: 610, alignSelf: 'center', paddingHorizontal: 20 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },

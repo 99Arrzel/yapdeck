@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { color, s } from './ui';
+import { cellText } from './Markdown';
 
 type Metric = { column: number; values: number[]; min: number; max: number };
 const time = new Map<string, number>();
@@ -70,7 +71,7 @@ export function MessageTable({ headers, rows }: { headers: string[]; rows: strin
         accessibilityLabel={!header && Platform.OS !== 'web' && headers[i] ? `${headers[i]}: ${cell || 'empty'}` : undefined}
         style={[styles.cell, i < headers.length - 1 && styles.cellDivider, header && styles.headerText,
           { width: widths[i] + cellWidth }]}>
-        {cell}
+        {cellText(cell)}
       </Text>)}
     </View>;
   }
@@ -87,13 +88,13 @@ export function MessageTable({ headers, rows }: { headers: string[]; rows: strin
         const from = min / scale, range = max / scale - from || 1;
         const zero = -from / range;
         return <View key={column} style={styles.metric}>
-          <Text selectable accessibilityRole="header" style={styles.chartTitle}>{headers[column] || `Column ${column + 1}`}</Text>
+          <Text selectable accessibilityRole="header" style={styles.chartTitle}>{cellText(headers[column] || `Column ${column + 1}`)}</Text>
           {values.map((value, i) => {
             const point = (value / scale - from) / range;
             return <View key={i} style={styles.barRow}>
               <View style={styles.barLabels}>
-                <Text selectable style={[s.muted, styles.barLabel]}>{rows[i][labelColumn] || `Row ${i + 1}`}</Text>
-                <Text selectable style={styles.barValue}>{rows[i][column]}</Text>
+                <Text selectable style={[s.muted, styles.barLabel]}>{cellText(rows[i][labelColumn] || `Row ${i + 1}`)}</Text>
+                <Text selectable style={styles.barValue}>{cellText(rows[i][column])}</Text>
               </View>
               <View aria-hidden style={styles.track}>
                 <View style={[styles.fill, { left: `${Math.min(zero, point) * 100}%`, width: `${Math.abs(point - zero) * 100}%` }]} />

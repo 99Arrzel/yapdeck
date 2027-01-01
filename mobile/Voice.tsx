@@ -3,8 +3,7 @@ import { ActivityIndicator, Image, Platform, Pressable, ScrollView, StyleSheet, 
 import { Camera, Check, ClipboardPaste, Images, Mic, Paperclip, Send, Square, Volume2, VolumeX, X } from 'lucide-react-native';
 import * as Speech from 'expo-speech';
 import { randomUUID } from 'expo-crypto';
-import { imageRefs } from '../media';
-import { richBlocks } from './richBlocks';
+import { spokenText } from './reply';
 import { MAX_IMAGES, type Pairing, type Prompt, type Thread, type Upload } from '../shared';
 import { post } from './api';
 import { pasteImage, pickImages, prepareImages } from './composerImages';
@@ -19,23 +18,6 @@ const emptyImages: Upload[] = [];
 const inputMin = 44;
 const inputMax = 112;
 const web = Platform.OS === 'web';
-
-function spokenText(text: string) {
-  let spoken = '';
-  let cursor = 0;
-  const parts = [...richBlocks(text), ...imageRefs(text)].sort((a, b) => a.start - b.start);
-  for (const part of parts) {
-    if (part.start < cursor) continue;
-    spoken += text.slice(cursor, part.start);
-    if (!('type' in part)) spoken += ` ${part.alt} `;
-    else if (part.type === 'mermaid') spoken += ' Diagram. ';
-    else {
-      for (const row of part.rows) spoken += row.map((cell, i) => `${part.headers[i]}: ${cell}`).join(', ') + '. ';
-    }
-    cursor = part.end;
-  }
-  return (spoken + text.slice(cursor)).replaceAll('\ufffc', ' ').trim();
-}
 
 function Button({ label, onPress, children, disabled, filled, expanded }: {
   label: string; onPress: () => void; children: ReactNode; disabled?: boolean; filled?: boolean; expanded?: boolean;
@@ -73,7 +55,6 @@ export function Voice({ device, thread, offline, blocked, refresh, lock }: Props
   const inFlight = useRef(false);
   const input = useRef<ComponentRef<typeof TextInput>>(null);
   const reply = thread.messages.findLast(message => message.role === 'assistant')?.text ?? '';
-  const spoken = useMemo(() => spokenText(reply), [reply]);
   const path = `/sessions/${thread.id}`;
 
   const updateDraft = useCallback((change: Partial<Omit<Prompt, 'id'>> | null) => {
@@ -182,7 +163,9 @@ export function Voice({ device, thread, offline, blocked, refresh, lock }: Props
     if (reading) {
       void Speech.stop();
       setReading(false);
-    } else if (spoken) {
+    } else if (reply) {
+      const spoken = spokenText(reply);
+      if (!spoken) return;
       setReading(true);
       Speech.speak(spoken, {
         onDone: () => setReading(false), onStopped: () => setReading(false),
@@ -221,13 +204,13 @@ export function Voice({ device, thread, offline, blocked, refresh, lock }: Props
       <ActivityIndicator size="small" color={color.lime} />
       <Text accessibilityLiveRegion="polite" style={s.caption}>{pending}</Text>
     </View>}
-    {!active && ((thread.busy && !blocked) || !!spoken || reading || !!draft) && <View style={styles.tools}>
+    {!active && ((thread.busy && !blocked) || !!reply || reading || !!draft) && <View style={styles.tools}>
       {thread.busy && !blocked && <Pressable accessibilityRole="button" accessibilityLabel="Stop agent"
         disabled={offline || busy} onPress={() => deliver('stop')}
         style={({ pressed }) => [styles.tool, (offline || busy) && s.disabled, pressed && s.pressed]}>
         <Square size={13} fill={color.red} color={color.red} /><Text style={[s.caption, styles.danger]}>Stop</Text>
       </Pressable>}
-      {(spoken || reading) ? <Pressable accessibilityRole="button" accessibilityLabel={reading ? 'Stop reading' : 'Read latest reply aloud'}
+      {(reply || reading) ? <Pressable accessibilityRole="button" accessibilityLabel={reading ? 'Stop reading' : 'Read latest reply aloud'}
         disabled={busy && !reading} onPress={read}
         style={({ pressed }) => [styles.tool, busy && !reading && s.disabled, pressed && s.pressed]}>
         {reading ? <VolumeX size={17} color={color.lime} /> : <Volume2 size={17} color={color.muted} />}
