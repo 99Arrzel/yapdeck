@@ -182,6 +182,7 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
 
   return <View style={s.frame}>
     <View style={s.header}>
+      <Brand />
       <View style={s.row}>
         <Pressable accessibilityRole="button" accessibilityLabel="Settings" style={s.iconButton} onPress={() => setSettings(true)}>
           <Settings color={color.white} size={21} />
@@ -190,9 +191,6 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
           style={s.iconButton} disabled={alertsBusy || unpairing || !!offline || !state} onPress={toggleAlerts}>
           {alertsBusy ? <ActivityIndicator color={color.lime} /> : state?.push ? <BellRing size={20} color={color.lime} /> : <Bell size={20} color={color.white} />}
         </Pressable>
-      </View>
-      <Brand />
-      <View style={styles.sessionActions}>
         {screen.kind === 'session' && summary && <Pressable accessibilityRole="button" accessibilityLabel="Session options"
           style={[s.iconButton, locked && s.disabled]} disabled={locked} onPress={() => showOptions(summary)}>
           <Ellipsis color={color.white} size={22} />
@@ -279,7 +277,6 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
 
 const styles = StyleSheet.create({
   details: { flex: 1, gap: 3 },
-  sessionActions: { width: 98, alignItems: 'flex-end', flexShrink: 1 },
   browserHeader: { minHeight: 56, marginBottom: 12 },
   heading: { color: color.white, fontSize: 30, fontWeight: '700', letterSpacing: -0.9 },
   textButton: { minHeight: 44, justifyContent: 'center' },
