@@ -73,6 +73,6 @@ export async function post<T = { ok: boolean }>(device: Pairing, path: string, b
     method: 'POST',
     headers: { 'Content-Type': audio ? 'application/octet-stream' : 'application/json' },
     body: audio ? body as Uint8Array<ArrayBuffer> : JSON.stringify(body ?? {}),
-  }, audio ? 90_000 : 9000);
+  }, audio || (body && 'images' in body && body.images) ? 90_000 : 9000);
   return response.json();
 }

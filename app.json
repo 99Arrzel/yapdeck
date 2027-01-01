@@ -13,8 +13,13 @@
       "config": { "usesNonExemptEncryption": false }
     },
     "plugins": [
-      ["expo-camera", { "cameraPermission": "Scan the pairing code on your workstation.", "recordAudioAndroid": false }],
+      ["expo-camera", { "cameraPermission": "Take photos for your agent or scan a workstation pairing code.", "recordAudioAndroid": false }],
       ["expo-audio", { "microphonePermission": "Record questions to transcribe on your workstation." }],
+      ["expo-image-picker", {
+        "photosPermission": "Choose photos or screenshots to share with the selected agent.",
+        "cameraPermission": "Take photos for your agent or scan a workstation pairing code.",
+        "microphonePermission": "Record questions to transcribe on your workstation."
+      }],
       "expo-secure-store",
       "expo-notifications"
     ]

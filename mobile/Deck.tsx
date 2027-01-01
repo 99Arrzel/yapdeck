@@ -1,11 +1,14 @@
 import { type ComponentRef, useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Bell, BellRing, ChevronDown, Ellipsis, Link2Off, Radio, Settings, X } from 'lucide-react-native';
+import { ActivityIndicator, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Bell, BellRing, Check, ChevronDown, Copy, Ellipsis, Link2Off, Radio, Settings, X } from 'lucide-react-native';
+import * as Clipboard from 'expo-clipboard';
 import type { Pairing, Session, Space, Thread } from '../shared';
 import { post, saveDevice } from './api';
 import { changeAlerts, listenForAlerts } from './alerts';
 import { DisplaySettings, loadDisplay } from './DisplaySettings';
 import { LiveOutput } from './LiveOutput';
+import { InlineImage, MessageBody } from './MessageBody';
 import { NewSession } from './NewSession';
 import { SessionBrowser, SessionStatus, sessionTab, sessionTitle } from './SessionBrowser';
 import { SessionOptions } from './SessionOptions';
@@ -19,12 +22,33 @@ const noProfiles: string[] = [];
 
 type Screen = { kind: 'browser' } | { kind: 'new'; spaceId: string; spaceLabel: string } | { kind: 'session' };
 
-function Chat({ thread, composing, blocked, offline }: { thread: Thread; composing: boolean; blocked: boolean; offline: boolean }) {
+function CopyMessage({ text }: { text: string }) {
+  const [status, setStatus] = useState('');
+  useEffect(() => {
+    if (!status) return;
+    const timer = setTimeout(() => setStatus(''), 1800);
+    return () => clearTimeout(timer);
+  }, [status]);
+  return <Pressable accessibilityRole="button" accessibilityLabel={status || 'Copy message'} hitSlop={10}
+    style={styles.copy} onPress={async () => {
+      const ok = await Clipboard.setStringAsync(text).catch(() => false);
+      setStatus(ok ? 'Copied' : 'Copy failed');
+    }}>
+    {status === 'Copied' ? <Check size={16} color={color.lime} /> : status ?
+      <Text style={s.caption}>{status}</Text> : <Copy size={15} color={color.muted} />}
+  </Pressable>;
+}
+
+function Chat({ device, thread, composing, blocked, offline }: {
+  device: Pairing; thread: Thread; composing: boolean; blocked: boolean; offline: boolean;
+}) {
   const canAsk = !blocked && !offline;
   const working = canAsk && thread.busy;
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const pinned = useRef(true);
   return <ScrollView ref={scroll} style={{ flex: 1 }} showsVerticalScrollIndicator={false}
+    keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled"
+    onLayout={() => { if (pinned.current) scroll.current?.scrollToEnd({ animated: false }); }}
     contentContainerStyle={{ flexGrow: 1, paddingVertical: 20, gap: 22 }}
     onContentSizeChange={() => { if (pinned.current) scroll.current?.scrollToEnd({ animated: false }); }}
     onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) => {
@@ -33,16 +57,22 @@ function Chat({ thread, composing, blocked, offline }: { thread: Thread; composi
     {!thread.messages.length && !working && !composing && <View style={s.center}>
       <Radio size={40} color={color.lime} />
       <Text style={s.title}>{canAsk ? 'What should we work on?' : 'No messages yet'}</Text>
-      {canAsk && <Text style={s.note}>Speak a prompt, then review your words before sending.</Text>}
+      {canAsk && <Text style={s.note}>Type, speak or share a photo with your agent.</Text>}
     </View>}
     {thread.messages.map(message => {
       const user = message.role === 'user';
-      return <View key={message.id} style={user ? [s.card, { maxWidth: '91%', alignSelf: 'flex-end', borderBottomRightRadius: 5 }] : { gap: 9 }}>
+      const text = user ? message.text.replace(/^\[dictated\]\s*/, '') : message.text;
+      return <View key={message.id} style={user ? [s.card, styles.bubble, !!message.photos?.length && styles.photoBubble] : { gap: 9 }}>
         <View style={s.row}>
           <Text style={[s.label, user && { color: color.muted }]}>{user ? 'YOU' : 'OMP'}</Text>
           <Text style={s.caption}>{new Date(message.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</Text>
+          {!!text && <CopyMessage text={text} />}
         </View>
-        <Text selectable style={s.body}>{user ? message.text.replace(/^\[dictated\]\s*/, '') : message.text}</Text>
+        {user ? <>
+          {message.photos?.map((photo, i) => <InlineImage key={photo} device={device} session={thread.id}
+            src="" alt={`Sent photo ${i + 1}`} photo={photo} />)}
+          {!!text && <Text selectable style={s.body}>{text}</Text>}
+        </> : <MessageBody device={device} session={thread.id} images={thread.images} text={message.text} />}
       </View>;
     })}
     {working && <View style={s.row}><ActivityIndicator color={color.lime} /><Text style={s.muted}>Agent working…</Text></View>}
@@ -51,6 +81,14 @@ function Chat({ thread, composing, blocked, offline }: { thread: Thread; composi
 }
 
 export function Deck({ device, disconnect }: { device: Pairing; disconnect: () => void }) {
+  const insets = useSafeAreaInsets();
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  useEffect(() => {
+    if (Platform.OS !== 'ios') return;
+    const show = Keyboard.addListener('keyboardWillShow', () => setKeyboardOpen(true));
+    const hide = Keyboard.addListener('keyboardWillHide', () => setKeyboardOpen(false));
+    return () => { show.remove(); hide.remove(); };
+  }, []);
   const [selection, select] = useState<{ id: string; fresh: boolean }>();
   const [options, setOptions] = useState<Session>();
   const [settings, setSettings] = useState(false);
@@ -68,6 +106,7 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
     setLocked(value);
   }, []);
   const selected = selection?.id ?? null;
+  const compact = keyboardOpen && screen.kind === 'session';
   const { state, offline, refresh } = useSessions(device, selected);
   const [requested, setRequested] = useState<string>();
   const [last, setLast] = useState<Thread>();
@@ -142,7 +181,7 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
 
   function browse() {
     if (composing.current) {
-      setNotice('Finish or discard your voice draft, or wait for the current action to finish, before switching sessions.');
+      setNotice('Send or clear your draft before switching sessions.');
       return;
     }
     setScreen({ kind: 'browser' });
@@ -180,8 +219,9 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
     }
   }
 
-  return <View style={s.frame}>
-    <View style={s.header}>
+  return <KeyboardAvoidingView style={s.frame} behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    keyboardVerticalOffset={insets.top}>
+    {!compact && <View style={s.header}>
       <Brand />
       <View style={s.row}>
         <Pressable accessibilityRole="button" accessibilityLabel="Settings" style={s.iconButton} onPress={() => setSettings(true)}>
@@ -196,7 +236,7 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
           <Ellipsis color={color.white} size={22} />
         </Pressable>}
       </View>
-    </View>
+    </View>}
     {settings && <DisplaySettings display={display} change={setDisplay} dismiss={() => setSettings(false)} />}
     {options && <SessionOptions device={device} session={options} offline={!!offline}
       space={spaces.find(space => space.id === options.spaceId)?.name}
@@ -243,24 +283,25 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
         {confirm && !!offline && <Text style={s.muted}>Revoke access on Linux with bun run pair --revoke.</Text>}
       </View>
     </> : <>
-      <Pressable accessibilityRole="button" accessibilityLabel={session ? `Switch session, current session ${heading}` : 'Switch session'}
-        accessibilityHint={locked ? 'Finish your voice draft or current action before switching.' : 'Opens live sessions'}
-        style={({ pressed }) => [s.card, s.between, pressed && s.pressed]} onPress={browse}>
+      <Pressable accessibilityRole="button" accessibilityLabel={compact ? 'Dismiss keyboard' : session ? `Switch session, current session ${heading}` : 'Switch session'}
+        accessibilityHint={compact ? undefined : locked ? 'Finish your draft or current action before switching.' : 'Opens live sessions'}
+        style={({ pressed }) => [s.card, s.between, compact && styles.compact, pressed && s.pressed]} onPress={compact ? Keyboard.dismiss : browse}>
         <View style={styles.details}>
           <Text style={s.title} numberOfLines={1}>{heading}</Text>
-          {session && <View style={styles.sessionMeta}>
+          {!compact && session && <View style={styles.sessionMeta}>
             <SessionStatus session={session} offline={unavailable} />
             <Text style={s.caption} numberOfLines={1}>{context ? `${context} · ` : ''}{session.profile || 'Personal'}</Text>
           </View>}
         </View>
         <View style={s.row}>
-          <Text style={[styles.link, locked && s.muted]}>Sessions</Text><ChevronDown color={locked ? color.muted : color.lime} size={17} />
+          <Text style={[styles.link, locked && !compact && s.muted]}>{compact ? 'Done' : 'Sessions'}</Text>
+          <ChevronDown color={locked && !compact ? color.muted : color.lime} size={17} />
         </View>
       </Pressable>
       {thread ? <>
         {!current && !offline && <Text style={s.error}>Session unavailable. Open Sessions to choose another.</Text>}
-        {display.live && thread.terminal ? <LiveOutput key={thread.id} device={device} id={thread.id} wrap={display.wrap} />
-          : <Chat key={thread.id} thread={thread} composing={locked} blocked={blocked} offline={unavailable} />}
+        <Conversation key={thread.id} device={device} thread={thread} composing={locked} blocked={blocked}
+          offline={unavailable} live={display.live && !!thread.terminal} wrap={display.wrap} />
         <Voice key={`voice-${thread.id}`} device={device} thread={thread} offline={unavailable} blocked={blocked} refresh={refresh} lock={lock} />
       </> : <View style={s.center}>
         {!offline && !launchDelayed && (openingNew || !!summary) && <ActivityIndicator color={color.lime} />}
@@ -272,10 +313,26 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
           summary ? 'Loading the conversation from your workstation.' : 'Open Sessions to choose another.'}</Text>
       </View>}
     </>}
-  </View>;
+  </KeyboardAvoidingView>;
+}
+
+function Conversation({ live, wrap, ...props }: Parameters<typeof Chat>[0] & { live: boolean; wrap: boolean }) {
+  const [showChat, setShowChat] = useState(false);
+  if (!live) return <Chat {...props} />;
+  if (!showChat) return <LiveOutput device={props.device} thread={props.thread} wrap={wrap} openChat={() => setShowChat(true)} />;
+  return <>
+    <Pressable accessibilityRole="button" accessibilityLabel="Back to live output" style={[styles.textButton, s.between]} onPress={() => setShowChat(false)}>
+      <Text style={s.label}>CHAT</Text><Text style={styles.link}>Back to live output</Text>
+    </Pressable>
+    <Chat {...props} />
+  </>;
 }
 
 const styles = StyleSheet.create({
+  copy: { alignItems: 'flex-end', justifyContent: 'center', minWidth: 28, minHeight: 24, marginLeft: 'auto' },
+  compact: { paddingVertical: 8, minHeight: 44 },
+  bubble: { maxWidth: '91%', alignSelf: 'flex-end', borderBottomRightRadius: 5 },
+  photoBubble: { width: '91%' },
   details: { flex: 1, gap: 3 },
   browserHeader: { minHeight: 56, marginBottom: 12 },
   heading: { color: color.white, fontSize: 30, fontWeight: '700', letterSpacing: -0.9 },

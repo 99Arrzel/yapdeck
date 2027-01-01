@@ -1,7 +1,8 @@
 import { authorize, redeem, revoke, setPush } from './auth';
 import { terminalOutput } from './herdr';
+import { serveImage } from './images';
 import { monitor, watch } from './notifications';
-import { createSession, sessionRequest, sessions } from './sessions';
+import { createSession, sessionPhoto, sessionRequest, sessions } from './sessions';
 import { transcribe } from './transcribe';
 
 const preview = 'http://localhost:8081';
@@ -33,6 +34,10 @@ async function handle(request: Request) {
     const state = await sessions(searchParams.get('session'));
     return snapshot(request, { ...state, push: !!device.push });
   }
+  const image = pathname.match(/^\/sessions\/([0-9a-f-]{36})\/images\/([0-9a-f-]{36})$/);
+  if (image && request.method === 'GET') return serveImage(image[1], image[2]);
+  const photo = pathname.match(/^\/sessions\/([0-9a-f-]{36})\/photos\/([a-z0-9.-]+)$/);
+  if (photo && request.method === 'GET') return sessionPhoto(photo[1], photo[2]);
   const output = pathname.match(/^\/sessions\/([0-9a-f-]{36})\/output$/);
   if (output && request.method === 'GET') {
     const screen = await terminalOutput(output[1]);
@@ -71,7 +76,7 @@ async function handle(request: Request) {
   if (match) {
     const [, id, action] = match;
     const body = await request.text();
-    if (body.length > 32_768) return problem(413, 'Prompt too long.');
+    if (action !== 'ask' && body.length > 2048) return problem(413, 'Session request too large.');
     if (!authorize(token)) return problem(401, 'Access revoked.');
     const response = await sessionRequest(id, action, body);
     if (!response) return problem(503, 'Session unavailable. Check the conversation before retrying.');

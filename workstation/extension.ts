@@ -1,7 +1,8 @@
 import { rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import type { Message, Session, Thread } from '../shared';
+import type { Message, Session, Upload } from '../shared';
 import { socketDir } from './paths';
+import { parsePrompt } from './prompts';
 
 // The extension is loaded by OMP, not by the bridge. Keep its SDK boundary structural.
 interface OmpMessage {
@@ -49,7 +50,7 @@ interface ExtensionAPI {
     messages: readonly OmpMessage[];
     willContinue?: boolean;
   }, ctx: Context) => void): void;
-  sendUserMessage(text: string): Promise<void>;
+  sendUserMessage(content: string | ({ type: 'text'; text: string } | ({ type: 'image' } & Upload))[]): Promise<void>;
 }
 
 interface LiveSession {
@@ -57,11 +58,10 @@ interface LiveSession {
   ompId: string;
   ctx: Context;
   requests: Set<string>;
+  photos: Map<string, { token: string; image: Upload }>;
   pending: number;
   error?: string;
 }
-
-const requestUuid = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 
 function plainText(content: unknown): string {
   if (typeof content === 'string') return content;
@@ -73,8 +73,10 @@ function plainText(content: unknown): string {
   return text;
 }
 
-function threadMessages(manager: Context['sessionManager']): Message[] {
+function threadMessages(session: LiveSession): Message[] {
+  const manager = session.ctx.sessionManager;
   const messages: Message[] = [];
+  const photos: LiveSession['photos'] = new Map();
   let id = manager.getLeafId();
   while (id !== null && messages.length < 40) {
     const entry = manager.getEntry(id);
@@ -87,8 +89,20 @@ function threadMessages(manager: Context['sessionManager']): Message[] {
     if (role !== 'user' && role !== 'assistant') continue;
     if (role === 'user' && (message.synthetic || message.attribution === 'agent')) continue;
     const text = plainText(message.content);
-    if (text.trim()) messages.push({ id: entry.id, role, text, time: timestamp });
+    const tokens: string[] = [];
+    if (role === 'user' && Array.isArray(message.content)) {
+      for (const block of message.content) {
+        if (block?.type !== 'image' || !['image/png', 'image/jpeg'].includes(block.mimeType) ||
+            typeof block.data !== 'string' || block.data.startsWith('blob:')) continue;
+        const key = `${entry.id}:${tokens.length}`;
+        const token = session.photos.get(key)?.token ?? crypto.randomUUID();
+        photos.set(key, { token, image: block });
+        tokens.push(token);
+      }
+    }
+    if (text.trim() || tokens.length) messages.push({ id: entry.id, role, text, time: timestamp, photos: tokens.length ? tokens : undefined });
   }
+  session.photos = photos;
   return messages.reverse();
 }
 
@@ -118,32 +132,35 @@ export default function yapDeck(pi: ExtensionAPI): void {
     try {
       if (!isLive(session)) return failure(410, 'This session is no longer active');
       const { pathname } = new URL(request.url);
+      if (request.method === 'GET' && pathname.startsWith('/photos/')) {
+        const key = pathname.slice('/photos/'.length);
+        for (const { token, image } of session.photos.values()) {
+          if (key === token) return new Response(Buffer.from(image.data, 'base64'), {
+            headers: { 'Content-Type': image.mimeType, 'X-Content-Type-Options': 'nosniff' },
+          });
+        }
+        return failure(404, 'Photo unavailable.');
+      }
       switch (pathname) {
         case '/':
         case '/thread': {
           if (request.method !== 'GET') return failure(405, 'Method not allowed', 'GET');
-          const info = snapshot(session);
+          const info = { ...snapshot(session), multimedia: true };
           if (pathname === '/') return Response.json(info);
-          const thread: Thread = { ...info, messages: threadMessages(session.ctx.sessionManager) };
-          return Response.json(thread);
+          return Response.json({ ...info, workspace: session.ctx.sessionManager.getCwd(), messages: threadMessages(session) });
         }
         case '/ask': {
           if (request.method !== 'POST') return failure(405, 'Method not allowed', 'POST');
-          let payload: { text?: unknown; id?: unknown } | null;
-          try {
-            payload = await request.json() as typeof payload;
-          } catch {
-            return failure(400, 'Expected a JSON request body');
-          }
+          const prompt = parsePrompt(await request.json().catch(() => undefined));
+          if (!prompt) return failure(400, 'Invalid message or photos.');
           if (!isLive(session)) return failure(410, 'This session is no longer active');
-          const text = typeof payload?.text === 'string' ? payload.text.trim() : '';
-          if (!text || typeof payload?.id !== 'string' || !requestUuid.test(payload.id)) {
-            return failure(400, 'Expected nonempty text and a request UUID');
-          }
-          const id = payload.id.toLowerCase();
+          const { id, images } = prompt;
+          const text = prompt.dictated ? `[dictated] ${prompt.text}` : prompt.text;
           if (!session.requests.has(id)) {
             // OMP starts an idle turn or steers a busy one when deliverAs is omitted.
-            const delivery = pi.sendUserMessage(`[dictated] ${text}`);
+            const delivery = pi.sendUserMessage(images ? [
+              { type: 'text', text }, ...images.map(({ mimeType, data }) => ({ type: 'image' as const, mimeType, data })),
+            ] : text);
             session.requests.add(id);
             session.pending++;
             session.error = undefined;
@@ -189,7 +206,7 @@ export default function yapDeck(pi: ExtensionAPI): void {
     try {
       const id = crypto.randomUUID();
       const path = join(socketDir, `${id}.sock`);
-      const session: LiveSession = { id, ompId: ctx.sessionManager.getSessionId(), ctx, requests: new Set(), pending: 0 };
+      const session: LiveSession = { id, ompId: ctx.sessionManager.getSessionId(), ctx, requests: new Set(), photos: new Map(), pending: 0 };
       const server = Bun.serve({ unix: path, fetch: request => handle(request, session) });
       active = {
         session,

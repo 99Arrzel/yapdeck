@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
+import { lstat, mkdir, open, readdir, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
-import type { Session, Space, TerminalOutput } from '../shared';
-import { socketDir } from './paths';
+import type { Prompt, Session, Space, TerminalOutput } from '../shared';
+import { socketDir, stateDir } from './paths';
+import { capture } from './screen';
+import { registerImages } from './images';
 
 interface WindowSpace {
   id: string; name: string; folder: string; active: boolean; machine: string | null;
@@ -13,11 +16,15 @@ interface Terminal {
   address: string; name: string | null; agent: string; state: string; cwd: string;
 }
 interface Detail extends Terminal {
+  cols: number; rows: number;
   foreground?: { pid: number; name: string; argv: string[]; cwd: string };
   title: string | null; created_ms: number; labels: Record<string, string>;
   status?: { app?: string; state: string; msg?: string };
 }
-type Agent = { session: Session; journal?: string; socket?: string; pane?: string; cwd: string; status: string; activity?: string };
+type Agent = {
+  session: Session; journal?: string; socket?: string; pane?: string;
+  cwd: string; status: string; activity?: string; cols: number; rows: number;
+};
 
 async function command<T>(argv: string[], timeout = 2500): Promise<T | undefined> {
   const proc = Bun.spawn(argv, { stdout: 'pipe', stderr: 'ignore', timeout });
@@ -104,6 +111,7 @@ async function inspect(address: string, owners: Map<string, string>): Promise<Ag
   const title = detail.title?.replace(/^π\s*[:>]\s*/, '').replace(/^\p{Co}\s*/u, '').trim();
   return {
     cwd, journal, socket: files.socket, status: detail.status.state, activity: detail.status.msg,
+    cols: detail.cols, rows: detail.rows,
     session: {
       id: identity(address, `${detail.created_ms}:${fg.pid}`, sessionId),
       terminal: address, profile, project: basename(cwd), title: title || detail.name || 'Untitled session',
@@ -190,11 +198,17 @@ export async function terminalOutput(id: string): Promise<TerminalOutput | undef
     if (identity.id !== id) continue;
     const before = await inspect(address, new Map());
     if (before?.session.id !== id) return;
-    const screen = await command<{ text: string }>(['hc', 'read', address, '--json', '--lines', '0']);
-    if (!screen) return;
+    let screen = await capture(address, before.cols, before.rows);
+    if (!screen) {
+      const frame = await command<{ text: string }>(['hc', 'read', address, '--json', '--lines', '0']);
+      if (!frame) return;
+      const text = frame.text.replace(/(?:\u{10eeee}\p{Mark}*)+/gu, '\ufffc').replace(/\ufffc(?:[ \t]*\n[ \t]*\ufffc)+/g, '\ufffc');
+      screen = { text };
+    }
     const after = await inspect(address, new Map());
     if (after?.session.id !== id) return;
-    return { text: screen.text, activity: after.activity };
+    const images = await registerImages(id, after.cwd, [screen.text]);
+    return { ...screen, activity: after.activity, images };
   }
 }
 
@@ -212,7 +226,79 @@ export async function closeSession(agent: Agent) {
   return result?.state === 'finished';
 }
 
-export async function control(agent: Agent, action: 'ask' | 'stop', text: string) {
+const uploadDir = join(stateDir, 'uploads');
+const sessionUuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+const stagedPhoto = /^[\da-f-]{36}-[\da-f]{32}-\d+\.(jpg|png)$/i;
+const uploadLifetime = 7 * 24 * 60 * 60 * 1000;
+
+async function checkUploadDir() {
+  const dir = await lstat(uploadDir);
+  if (!dir.isDirectory() || dir.uid !== process.getuid!() || (dir.mode & 0o077)) {
+    throw new Error('Expected a private YapDeck photo upload directory.');
+  }
+}
+
+async function expireUploads() {
+  const files = await checkUploadDir().then(() => readdir(uploadDir, { withFileTypes: true }))
+    .catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return [];
+    });
+  const cutoff = Date.now() - uploadLifetime;
+  for (const file of files) {
+    if (!file.isFile() || !stagedPhoto.test(file.name)) continue;
+    const path = join(uploadDir, file.name);
+    const info = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (info && info.mtimeMs < cutoff) await rm(path, { force: true });
+  }
+}
+
+function sweepUploads() {
+  void expireUploads().catch(() => console.warn('Could not expire YapDeck photo uploads.'));
+}
+
+sweepUploads();
+setInterval(sweepUploads, 60 * 60 * 1000).unref();
+
+async function photoMentions(id: string, prompt: Prompt) {
+  if (!prompt.images?.length) return '';
+  if (!sessionUuid.test(id)) throw new Error('Invalid photo upload session.');
+  const quote = uploadDir.includes('"') ? "'" : '"';
+  if (uploadDir.includes(quote) || /[\x00-\x1f\x7f-\x9f]/.test(uploadDir)) {
+    throw new Error('The YapDeck state directory cannot be represented in an OMP file mention.');
+  }
+  await mkdir(uploadDir, { recursive: true, mode: 0o700 });
+  await checkUploadDir();
+  const request = key(prompt.id).replaceAll('-', '');
+  const mentions = [];
+  for (const [index, { data, mimeType }] of prompt.images.entries()) {
+    const path = join(uploadDir, `${id}-${request}-${index}.${mimeType === 'image/png' ? 'png' : 'jpg'}`);
+    const file = await open(path, 'wx', 0o600).catch(async (error: NodeJS.ErrnoException) => {
+      // A retry reuses the same private photo instead of replacing it mid-turn.
+      if (error.code !== 'EEXIST') throw error;
+      const existing = await lstat(path);
+      if (!existing.isFile() || existing.uid !== process.getuid!() || (existing.mode & 0o077)) {
+        throw new Error('Expected a private YapDeck photo file.');
+      }
+    });
+    if (file) {
+      try {
+        await file.writeFile(Buffer.from(data, 'base64'));
+      } catch (error) {
+        await rm(path, { force: true });
+        throw error;
+      } finally {
+        await file.close();
+      }
+    }
+    mentions.push(`@${quote}${path}${quote}`);
+  }
+  return `Attachments:\n${mentions.join('\n')}`;
+}
+
+export async function control(agent: Agent, action: 'ask' | 'stop', prompt?: Prompt): Promise<boolean> {
   const terminal = agent.session.terminal!;
   const live = await inspect(terminal, new Map());
   if (!live || live.session.id !== agent.session.id || live.session.blocked) return false;
@@ -220,9 +306,19 @@ export async function control(agent: Agent, action: 'ask' | 'stop', text: string
     if (!live.session.busy) return false;
     return !!await command(['hc', 'interrupt', terminal, '--timeout', '2', '--json'], 3500);
   }
+  if (!prompt || !['idle', 'working', 'done', 'error'].includes(live.status)) return false;
+  const caption = prompt.text.replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '').trim();
+  const photos = await photoMentions(live.session.id, prompt);
+  if (!caption && !photos) return false;
+  // U+2060 is invisible but not whitespace to OMP. A typed caption stays a
+  // chat message even if it begins with a shell, slash, queue or address sigil.
+  const text = caption ? `${prompt.dictated ? '[dictated] ' : '\u2060'}${caption}${photos ? `\n\n${photos}` : ''}` : photos;
+  const current = photos ? await inspect(terminal, new Map()) : live;
+  if (!current || current.session.id !== live.session.id || current.session.blocked ||
+    !['idle', 'working', 'done', 'error'].includes(current.status)) return false;
+
   // Herdr keeps a completed OMP turn in `done`, not `idle`. Its --if flag
   // only accepts idle/working. Never force input past a blocking dialog.
-  if (!['idle', 'working', 'done', 'error'].includes(live.status)) return false;
-  const guard = live.status === 'idle' || live.status === 'working' ? ['--if', live.status] : [];
-  return !!await command(['hc', 'send', terminal, `[dictated] ${text}`, ...guard, '--json'], 7000);
+  const guard = current.status === 'idle' || current.status === 'working' ? ['--if', current.status] : [];
+  return !!await command(['hc', 'send', ...guard, '--json', '--', terminal, text], 7000);
 }

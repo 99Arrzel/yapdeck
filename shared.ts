@@ -1,10 +1,16 @@
 export const MAX_SECONDS = 120;
+export const MAX_IMAGES = 4;
+export const MAX_IMAGE_CHARS = 7_000_000;
+
+export type Upload = { mimeType: 'image/jpeg' | 'image/png'; data: string };
+export type Prompt = { id: string; text: string; dictated?: boolean; images?: Upload[] };
 
 export type Message = {
   id: string;
   role: 'user' | 'assistant';
   text: string;
   time: number;
+  photos?: string[];
 };
 
 export type Session = {
@@ -28,6 +34,11 @@ export type Space = {
   folders: { id: string; label: string; profile: string }[];
 };
 
-export type Thread = Session & { messages: Message[] };
-export type TerminalOutput = { text: string; activity?: string };
+export type Thread = Session & { messages: Message[]; images?: Record<string, string> };
+export type TerminalSpan = {
+  start: number; end: number;
+  fg?: string; bg?: string; bold?: boolean; italic?: boolean; underline?: boolean;
+};
+export type TerminalScreen = { text: string; spans?: TerminalSpan[] };
+export type TerminalOutput = TerminalScreen & { activity?: string; images?: Record<string, string> };
 export type Pairing = { origin: string; token: string };

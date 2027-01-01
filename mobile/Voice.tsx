@@ -1,114 +1,308 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ScrollView, Text, View } from 'react-native';
-import { Check, Mic, Send, Square, Volume2, VolumeX, X } from 'lucide-react-native';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
+import { ActivityIndicator, Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Camera, Check, ClipboardPaste, Images, Mic, Paperclip, Send, Square, Volume2, VolumeX, X } from 'lucide-react-native';
 import * as Speech from 'expo-speech';
 import { randomUUID } from 'expo-crypto';
-import type { Pairing, Thread } from '../shared';
+import { iterateImageRefs } from '../media';
+import { MAX_IMAGES, type Pairing, type Prompt, type Thread, type Upload } from '../shared';
 import { post } from './api';
+import { pasteImage, pickImages, prepareImages } from './composerImages';
 import { useRecorder } from './useRecorder';
-import { Action, Signal, color, s } from './ui';
+import { Signal, color, s } from './ui';
 
 type Props = {
   device: Pairing; thread: Thread; offline: boolean; blocked: boolean; refresh: () => void; lock: (locked: boolean) => void;
 };
 
+const emptyImages: Upload[] = [];
+const inputMin = 44;
+const inputMax = 112;
+const web = Platform.OS === 'web';
+
+function spokenText(text: string) {
+  let spoken = '';
+  let cursor = 0;
+  for (const image of iterateImageRefs(text)) {
+    spoken += text.slice(cursor, image.start) + ` ${image.alt} `;
+    cursor = image.end;
+  }
+  return (spoken + text.slice(cursor)).replaceAll('\ufffc', ' ').trim();
+}
+
+function Button({ label, onPress, children, disabled, filled, expanded }: {
+  label: string; onPress: () => void; children: ReactNode; disabled?: boolean; filled?: boolean; expanded?: boolean;
+}) {
+  return <Pressable accessibilityRole="button" accessibilityLabel={label}
+    accessibilityState={{ disabled, expanded }} disabled={disabled} onPress={onPress}
+    style={({ pressed }) => [styles.button, filled && styles.filled, disabled && s.disabled, pressed && s.pressed]}>
+    {children}
+  </Pressable>;
+}
+
 export function Voice({ device, thread, offline, blocked, refresh, lock }: Props) {
-  const [draft, setDraft] = useState<{ text: string; id: string }>();
+  const [draft, setDraft] = useState<Prompt>();
   const [pending, setPending] = useState('');
   const [error, setError] = useState('');
   const [reading, setReading] = useState(false);
-  const sending = useRef(false);
-  const reply = thread.messages.findLast(m => m.role === 'assistant');
+  const [attachments, setAttachments] = useState(false);
+  const [inputHeight, setInputHeight] = useState(inputMin);
+  const currentDraft = useRef<Prompt | undefined>(undefined);
+  const inFlight = useRef(false);
+  const input = useRef<ComponentRef<typeof TextInput>>(null);
+  const reply = thread.messages.findLast(message => message.role === 'assistant')?.text ?? '';
+  const spoken = useMemo(() => spokenText(reply), [reply]);
   const path = `/sessions/${thread.id}`;
 
-  async function transcribe(audio: Uint8Array) {
-    setPending('Transcribing…');
-    try {
-      const { text } = await post<{ text: string }>(device, '/transcribe', audio);
-      setDraft({ text, id: randomUUID() });
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setPending('');
+  const updateDraft = useCallback((change: Partial<Omit<Prompt, 'id'>> | null) => {
+    const previous = currentDraft.current;
+    let next: Prompt | undefined;
+    if (change) {
+      const text = change.text ?? previous?.text ?? '';
+      const images = change.images ?? previous?.images ?? emptyImages;
+      const dictated = !!text.trim() && (change.dictated ?? previous?.dictated ?? false);
+      if (previous && text === previous.text && images === (previous.images ?? emptyImages) && dictated === previous.dictated) return;
+      if (text || images.length) next = { id: randomUUID(), text, dictated, images: images.length ? images : undefined };
     }
+    currentDraft.current = next;
+    if (!!next !== !!previous) lock(!!next || inFlight.current);
+    setDraft(next);
+  }, [lock]);
+
+  const run = useCallback(async (status: string, operation: () => Promise<void>) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    lock(true);
+    setPending(status);
+    setError('');
+    try {
+      await operation();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not complete this action.');
+    } finally {
+      inFlight.current = false;
+      setPending('');
+      lock(!!currentDraft.current);
+    }
+  }, [lock]);
+
+  function transcribe(audio: Uint8Array) {
+    void run('Transcribing…', async () => {
+      const { text } = await post<{ text: string }>(device, '/transcribe', audio);
+      if (!text.trim()) throw new Error('No speech was recognized.');
+      const before = currentDraft.current?.text;
+      updateDraft({ text: before?.trim() ? `${before}\n${text}` : text, dictated: true });
+    });
   }
 
   const recorder = useRecorder(transcribe, setError);
   const active = recorder.phase !== 'idle';
   const locked = active || !!pending || !!draft;
   const unavailable = offline || blocked;
-  useLayoutEffect(() => { lock(locked); });
+  const busy = active || !!pending;
+  const images = draft?.images ?? emptyImages;
+  const previews = useMemo(() => images.map(image => ({ uri: `data:${image.mimeType};base64,${image.data}` })), [images]);
+  const canSend = !!draft?.text.trim() || images.length > 0;
+  const canAttach = !busy && images.length < MAX_IMAGES;
+  useLayoutEffect(() => { lock(locked); }, [locked, lock]);
   useEffect(() => () => { void Speech.stop(); }, []);
 
-  async function deliver(action: 'ask' | 'stop') {
-    if (unavailable || sending.current || (action === 'ask' && !draft)) return;
-    sending.current = true;
-    lock(true);
-    setPending(action === 'ask' ? 'Sending…' : 'Stopping…');
-    setError('');
-    try {
-      await post(device, `${path}/${action}`, draft);
-      setDraft(undefined);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      sending.current = false;
-      setPending('');
-      refresh();
+  const addImages = useCallback((load: (limit: number) => Promise<string[]>) => {
+    const previous = currentDraft.current?.images ?? emptyImages;
+    const limit = MAX_IMAGES - previous.length;
+    if (active || inFlight.current) return;
+    if (limit <= 0) {
+      setError(`You can attach up to ${MAX_IMAGES} images.`);
+      return;
     }
+    setAttachments(false);
+    void run('Adding images…', async () => {
+      const sources = await load(limit);
+      if (!sources.length) return;
+      const added = await prepareImages(sources, limit);
+      if (added.images.length) updateDraft({ images: [...previous, ...added.images] });
+      if (added.failed) setError('Some images couldn’t be added. Try a JPEG, PNG, or a photo your device can open.');
+      else if (added.overflow) setError(`Only ${MAX_IMAGES} images can be attached to one message.`);
+    });
+  }, [active, run, updateDraft]);
+
+  useEffect(() => {
+    if (!web) return;
+    const field = input.current as unknown as HTMLTextAreaElement;
+    function onPaste(event: ClipboardEvent) {
+      const files = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith('image/'));
+      if (!files.length) return; // Let the textarea handle ordinary text paste.
+      event.preventDefault();
+      addImages(async () => files.map(file => URL.createObjectURL(file)));
+    }
+    field.addEventListener('paste', onPaste);
+    return () => field.removeEventListener('paste', onPaste);
+  }, [addImages]);
+
+  useLayoutEffect(() => {
+    if (!web) return;
+    const field = input.current as unknown as HTMLTextAreaElement;
+    field.style.height = '0px';
+    field.style.height = `${Math.min(inputMax, Math.max(inputMin, field.scrollHeight))}px`;
+  }, [draft?.text]);
+
+  function deliver(action: 'ask' | 'stop') {
+    if (unavailable || active || inFlight.current) return;
+    const prompt = action === 'ask' ? currentDraft.current : undefined;
+    const hasText = !!prompt?.text.trim();
+    if (action === 'ask' && !hasText && !prompt?.images?.length) return;
+    setAttachments(false);
+    void run(action === 'ask' ? 'Sending…' : 'Stopping…', async () => {
+      try {
+        await post(device, `${path}/${action}`, prompt && (hasText ? prompt : { ...prompt, text: '' }));
+        if (prompt) updateDraft(null);
+      } finally {
+        refresh();
+      }
+    });
   }
 
   function read() {
     if (reading) {
       void Speech.stop();
       setReading(false);
-    } else if (reply) {
+    } else if (spoken) {
       setReading(true);
-      Speech.speak(reply.text, {
+      Speech.speak(spoken, {
         onDone: () => setReading(false), onStopped: () => setReading(false),
         onError: () => { setReading(false); setError('Could not play this reply.'); },
       });
     }
   }
 
-  return <View style={s.footer}>
+  return <View style={[s.footer, styles.footer]}>
     {blocked && <Text accessibilityLiveRegion="polite" style={s.error}>
       This session is waiting on a dialog. Resolve it in Herdr on your workstation before sending.
     </Text>}
-    {!!error && <Text style={s.error}>{error}</Text>}
-    {draft && <View style={s.card}>
-      <Text style={s.label}>YOUR TRANSCRIPT</Text>
-      <ScrollView style={{ maxHeight: 164 }}><Text style={s.body}>{draft.text}</Text></ScrollView>
-    </View>}
-    {active && <View style={s.card}>
+    {!!error && <Text accessibilityLiveRegion="polite" style={s.error}>{error}</Text>}
+    {active && <View style={[s.card, styles.recording]}>
       <View style={s.between}>
-        <Text style={s.label}>LISTENING</Text>
+        <Text accessibilityLiveRegion="polite" style={s.label}>
+          {recorder.phase === 'starting' ? 'OPENING MICROPHONE' : recorder.phase === 'stopping' ? 'FINISHING RECORDING' : 'LISTENING'}
+        </Text>
         <Text style={s.muted}>{Math.floor(recorder.seconds / 60)}:{String(recorder.seconds % 60).padStart(2, '0')} / 2:00</Text>
       </View>
       <Signal level={recorder.level} />
+      <View style={styles.recordingActions}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Discard recording" onPress={recorder.cancel}
+          style={({ pressed }) => [styles.tool, pressed && s.pressed]}>
+          <X size={17} color={color.muted} /><Text style={s.caption}>Discard</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="Review recording" disabled={recorder.phase !== 'recording'}
+          onPress={recorder.finish} style={({ pressed }) => [styles.tool, styles.filled, recorder.phase !== 'recording' && s.disabled, pressed && s.pressed]}>
+          <Check size={17} color={color.ink} /><Text style={[s.caption, styles.ink]}>Review</Text>
+        </Pressable>
+      </View>
     </View>}
-    <View style={s.row}>
-      {pending ? <Action busy label={pending} /> : active ? <>
-        <Action compact label="Discard recording" onPress={recorder.cancel} icon={<X color={color.white} />} />
-        <Action label="Review" disabled={recorder.phase !== 'recording'} onPress={recorder.finish} icon={<Check color={color.ink} />} />
-      </> : draft ? <>
-        <Action compact label="Discard transcript" onPress={() => { setDraft(undefined); setError(''); }} icon={<X color={color.white} />} />
-        <Action label={thread.busy && !blocked ? 'Steer agent' : 'Send to agent'} disabled={unavailable}
-          onPress={() => deliver('ask')} icon={<Send size={21} color={color.ink} />} />
-      </> : <>
-        <Action label={thread.busy && !blocked ? 'Steer agent' : 'Ask agent'} disabled={unavailable} icon={<Mic color={color.ink} />}
+    {!!pending && <View style={styles.status}>
+      <ActivityIndicator size="small" color={color.lime} />
+      <Text accessibilityLiveRegion="polite" style={s.caption}>{pending}</Text>
+    </View>}
+    {((thread.busy && !blocked) || !!spoken || reading || !!draft) && <View style={styles.tools}>
+      {thread.busy && !blocked && <Pressable accessibilityRole="button" accessibilityLabel="Stop agent"
+        disabled={offline || busy} onPress={() => deliver('stop')}
+        style={({ pressed }) => [styles.tool, (offline || busy) && s.disabled, pressed && s.pressed]}>
+        <Square size={13} fill={color.red} color={color.red} /><Text style={[s.caption, styles.danger]}>Stop</Text>
+      </Pressable>}
+      {(spoken || reading) ? <Pressable accessibilityRole="button" accessibilityLabel={reading ? 'Stop reading' : 'Read latest reply aloud'}
+        disabled={busy && !reading} onPress={read}
+        style={({ pressed }) => [styles.tool, busy && !reading && s.disabled, pressed && s.pressed]}>
+        {reading ? <VolumeX size={17} color={color.lime} /> : <Volume2 size={17} color={color.muted} />}
+        <Text style={s.caption}>{reading ? 'Stop reading' : 'Read aloud'}</Text>
+      </Pressable> : null}
+      {draft && <Pressable accessibilityRole="button" accessibilityLabel="Clear draft" disabled={busy}
+        onPress={() => { if (!inFlight.current) { updateDraft(null); setError(''); setAttachments(false); } }}
+        style={({ pressed }) => [styles.tool, styles.clear, busy && s.disabled, pressed && s.pressed]}>
+        <X size={16} color={color.muted} /><Text style={s.caption}>Clear</Text>
+      </Pressable>}
+    </View>}
+    {!!images.length && <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false}
+      style={styles.previews} contentContainerStyle={styles.previewContent}>
+      {previews.map((preview, index) => <View key={index} style={styles.thumbnail}>
+        <Image source={preview} accessibilityLabel={`Attached image ${index + 1}`} resizeMode="cover" style={styles.photo} />
+        <Pressable accessibilityRole="button" accessibilityLabel={`Remove image ${index + 1}`} disabled={busy}
           onPress={() => {
-            if (unavailable) return;
-            lock(true);
+            if (!inFlight.current) updateDraft({ images: images.filter((_, i) => i !== index) });
             setError('');
-            if (reading) read();
-            recorder.start();
+          }} style={({ pressed }) => [styles.remove, busy && s.disabled, pressed && s.pressed]}>
+          <X color={color.white} size={15} />
+        </Pressable>
+      </View>)}
+    </ScrollView>}
+    {attachments && <View style={styles.attachmentMenu}>
+      <Pressable accessibilityRole="button" accessibilityLabel="Photo library" onPress={() => addImages(limit => pickImages('library', limit))}
+        style={({ pressed }) => [styles.tool, styles.attachment, pressed && s.pressed]}>
+        <Images size={19} color={color.lime} /><Text style={s.body}>Photo library</Text>
+      </Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel="Paste image" onPress={() => addImages(pasteImage)}
+        style={({ pressed }) => [styles.tool, styles.attachment, pressed && s.pressed]}>
+        <ClipboardPaste size={19} color={color.lime} /><Text style={s.body}>Paste image</Text>
+      </Pressable>
+    </View>}
+    <View style={styles.compose}>
+      <View style={styles.bubble}>
+        <Button label="Add photos" expanded={attachments} disabled={!canAttach} onPress={() => setAttachments(open => !open)}>
+          {attachments ? <X size={21} color={color.lime} /> : <Paperclip size={21} color={color.muted} />}
+        </Button>
+        <TextInput ref={input} multiline submitBehavior="newline" placeholder="Message" accessibilityLabel="Message"
+          placeholderTextColor={color.muted} selectionColor={color.lime} editable={!busy} value={draft?.text ?? ''}
+          style={[styles.input, !web && { height: draft?.text ? inputHeight : inputMin }]}
+          onContentSizeChange={web ? undefined : event => setInputHeight(Math.min(inputMax, Math.max(inputMin, event.nativeEvent.contentSize.height)))}
+          onChangeText={text => {
+            if (inFlight.current || active) return;
+            updateDraft({ text });
+            setError('');
           }} />
-        {thread.busy && !blocked && !reading ? <Action compact label="Stop agent" icon={<Square size={21} fill={color.red} color={color.red} />}
-          disabled={offline} onPress={() => deliver('stop')} />
-          : <Action compact label={reading ? 'Stop reading' : 'Read latest reply aloud'} disabled={!reply}
-            icon={reading ? <VolumeX color={color.lime} /> : <Volume2 color={color.white} />} onPress={read} />}
-      </>}
+        <Button label="Take photo" disabled={!canAttach} onPress={() => addImages(limit => pickImages('camera', limit))}>
+          <Camera size={21} color={color.muted} />
+        </Button>
+      </View>
+      <Button label="Record voice" disabled={unavailable || busy} filled={!canSend} onPress={() => {
+        if (unavailable || busy || inFlight.current) return;
+        lock(true);
+        setAttachments(false);
+        setError('');
+        input.current?.blur();
+        if (reading) read();
+        recorder.start();
+      }}>
+        <Mic size={21} color={canSend ? color.lime : color.ink} />
+      </Button>
+      {draft && <Button label="Send message" disabled={unavailable || busy || !canSend} filled onPress={() => deliver('ask')}>
+        <Send size={20} color={color.ink} />
+      </Button>}
     </View>
   </View>;
 }
+
+const styles = StyleSheet.create({
+  footer: { gap: 7 },
+  compose: { flexDirection: 'row', alignItems: 'flex-end', gap: 6 },
+  bubble: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'flex-end', borderRadius: 24,
+    borderWidth: 1, borderColor: color.line, backgroundColor: color.panel },
+  input: { flex: 1, minWidth: 0, minHeight: inputMin, maxHeight: inputMax, color: color.white,
+    fontSize: 16, lineHeight: 21, paddingVertical: 11, paddingHorizontal: 0, textAlignVertical: 'top' },
+  button: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: color.panel },
+  filled: { backgroundColor: color.lime },
+  ink: { color: color.ink },
+  danger: { color: color.red },
+  tools: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  tool: { minHeight: 38, flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 5,
+    borderRadius: 19, paddingHorizontal: 10, backgroundColor: color.panel },
+  clear: { marginLeft: 'auto' },
+  status: { minHeight: 32, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 9 },
+  recording: { paddingVertical: 10, gap: 4 },
+  recordingActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 6 },
+  previews: { flexGrow: 0, borderRadius: 16, backgroundColor: color.panel },
+  previewContent: { gap: 8, padding: 8 },
+  thumbnail: { width: 62, height: 62 },
+  photo: { width: '100%', height: '100%', borderRadius: 10, backgroundColor: color.raised },
+  remove: { position: 'absolute', top: 2, right: 2, width: 30, height: 30, borderRadius: 15,
+    alignItems: 'center', justifyContent: 'center', backgroundColor: '#101215d9' },
+  attachmentMenu: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
+  attachment: { minHeight: 44, borderRadius: 22, gap: 8, paddingHorizontal: 12 },
+});

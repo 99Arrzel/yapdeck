@@ -55,7 +55,7 @@ function Connect({ connected, initialError }: { connected: (device: Pairing) => 
       </> : <>
         <Signal />
         <Text style={s.hero}>Talk to your{'\n'}workstation.</Text>
-        <Text style={s.note}>Ask your OMP agents by voice.{`\n`}Your computer handles transcription.</Text>
+        <Text style={s.note}>Send a message, photo or voice prompt.{`\n`}Your computer handles transcription.</Text>
       </>}
     </ScrollView>
     <View style={s.footer}>
