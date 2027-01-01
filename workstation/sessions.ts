@@ -2,7 +2,7 @@ import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { acceptsArguments, OMP_SPACE, type CommandCatalog, type CommandResult, type ModelState, type Session, type TerminalOutput, type Thread } from '../shared';
 import { closeSession, commandKey, composerModel, control, inventory, launch, sendCommand, terminalOutput, type Agent } from './herdr';
-import { launchOmp, workspace as ompWorkspace } from './workspaces';
+import { launchOmp, ompTitle, workspace as ompWorkspace } from './workspaces';
 import { terminalHost } from './terminalHost';
 import { commandCatalog, contextLimits, validCommandName } from './commandCatalog';
 import { registerImages, servePhoto } from './images';
@@ -80,6 +80,7 @@ export async function sessions(selected?: string | null) {
       match.session.error ??= summary.error;
     } else {
       summary.spaceId = OMP_SPACE;
+      summary.title = ompTitle(summary.title);
       standalone.push(summary);
     }
     if (open) {

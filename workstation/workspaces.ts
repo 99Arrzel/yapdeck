@@ -10,6 +10,11 @@ export function key(...parts: string[]) {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
 
+// OMP prefixes generated titles with a terminal-only Nerd Font icon.
+export function ompTitle(title: string) {
+  return title.trim().replace(/^\p{Co}\s*/u, '');
+}
+
 export function profiles() {
   const root = join(homedir(), '.omp/profiles');
   if (!existsSync(root)) return [''];

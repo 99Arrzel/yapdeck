@@ -1,4 +1,4 @@
-import { key, profiles } from './workspaces';
+import { key, ompTitle, profiles } from './workspaces';
 import { existsSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
 import { lstat, mkdir, open, readdir, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -102,7 +102,7 @@ async function inspect(address: string, owners: Map<string, string>): Promise<Ag
   const profile = flag(fg.argv, '--profile') ?? journal?.match(/\/\.omp\/profiles\/([^/]+)\/agent\//)?.[1] ?? '';
   const sessionId = journal?.match(/_([\da-f-]{36})\.jsonl$/)?.[1] ?? flag(fg.argv, '--session-id');
   const cwd = fg.cwd || detail.cwd;
-  const title = detail.title?.replace(/^π\s*[:>]\s*/, '').replace(/^\p{Co}\s*/u, '').trim();
+  const title = detail.title && ompTitle(detail.title.replace(/^π\s*[:>]\s*/, ''));
   return {
     pid: fg.pid, untrusted: fg.argv.includes('--untrusted-project'),
     cwd, journal, socket: files.socket, status: detail.status.state, activity: detail.status.msg,
