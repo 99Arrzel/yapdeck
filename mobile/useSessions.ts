@@ -4,10 +4,16 @@ import type { Pairing } from '../shared';
 import { request, type Snapshot } from './api';
 
 export function useSessions(device: Pairing, selected: string | null) {
-  const [state, setState] = useState<Snapshot>();
+  return usePoll<Snapshot>(device, `/state?session=${selected ?? ''}`, 2000);
+}
+
+export function usePoll<T>(device: Pairing, path: string | null, interval: number) {
+  const [state, setState] = useState<T>();
   const [offline, setOffline] = useState('');
   const [revision, refresh] = useState(0);
   useEffect(() => {
+    if (!path) return;
+    const endpoint = path;
     let disposed = false;
     let etag = '';
     let pending = false;
@@ -16,11 +22,11 @@ export function useSessions(device: Pairing, selected: string | null) {
       if (pending || disposed || AppState.currentState === 'background') return;
       pending = true;
       try {
-        const response = await request(device, `/state?session=${selected ?? ''}`, {
+        const response = await request(device, endpoint, {
           headers: etag ? { 'If-None-Match': etag } : {},
         });
         if (response.status !== 304) {
-          const result: Snapshot = await response.json();
+          const result: T = await response.json();
           if (disposed) return;
           etag = response.headers.get('ETag') ?? '';
           setState(result);
@@ -30,7 +36,7 @@ export function useSessions(device: Pairing, selected: string | null) {
         if (!disposed) setOffline((error as Error).message);
       } finally {
         pending = false;
-        if (!disposed) timer = setTimeout(poll, 2000);
+        if (!disposed) timer = setTimeout(poll, interval);
       }
     }
     void poll();
@@ -43,6 +49,6 @@ export function useSessions(device: Pairing, selected: string | null) {
       clearTimeout(timer);
       listener.remove();
     };
-  }, [device, selected, revision]);
+  }, [device, path, interval, revision]);
   return { state, offline, refresh: () => refresh(n => n + 1) };
 }

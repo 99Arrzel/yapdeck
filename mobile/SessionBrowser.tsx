@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Check, ChevronRight, Plus, Radio } from 'lucide-react-native';
+import { Check, Ellipsis, Plus, Radio } from 'lucide-react-native';
 import type { Session, Space } from '../shared';
 import { color, s } from './ui';
 
@@ -12,6 +12,7 @@ type Props = {
   offline: boolean;
   disabled: boolean;
   onSelect: (id: string) => void;
+  onOptions: (session: Session) => void;
   onNew: (space: Space, number: number) => void;
 };
 
@@ -33,27 +34,36 @@ export function SessionStatus({ session, offline }: { session: Session; offline?
   </View>;
 }
 
-function SessionRow({ session, selected, showPane, offline, disabled, onSelect }: {
-  session: Session; selected: boolean; showPane: boolean; offline: boolean; disabled: boolean; onSelect: (id: string) => void;
+function SessionRow({ session, selected, showPane, offline, disabled, onSelect, onOptions }: {
+  session: Session; selected: boolean; showPane: boolean; offline: boolean; disabled: boolean;
+  onSelect: Props['onSelect']; onOptions: Props['onOptions'];
 }) {
   const tab = sessionTab(session);
   const context = tab && session.project && tab !== session.project ? `${tab} · ${session.project}` : tab || session.project;
-  return <Pressable accessibilityRole="button" accessibilityState={{ selected, disabled }} disabled={disabled}
-    style={({ pressed }) => [styles.session, s.between, pressed && s.pressed]} onPress={() => onSelect(session.id)}>
-    <View style={styles.sessionDetails}>
-      {!!context && <Text style={s.caption} numberOfLines={1}>{context}</Text>}
-      <Text style={s.body} numberOfLines={2}>{sessionTitle(session)}</Text>
-      <View style={styles.sessionMeta}>
-        <Text style={s.caption}>{session.profile || 'Personal'}</Text>
-        <SessionStatus session={session} offline={offline} />
-        {showPane && !!session.terminal && <Text style={s.caption} numberOfLines={1}>Pane {session.terminal}</Text>}
+  return <View style={s.row}>
+    <Pressable accessibilityRole="button" accessibilityState={{ selected, disabled }} disabled={disabled}
+      accessibilityHint="Tap to open or hold for session options."
+      style={({ pressed }) => [styles.session, s.between, pressed && s.pressed]}
+      onPress={() => onSelect(session.id)} onLongPress={() => onOptions(session)}>
+      <View style={styles.sessionDetails}>
+        {!!context && <Text style={s.caption} numberOfLines={1}>{context}</Text>}
+        <Text style={s.body} numberOfLines={2}>{sessionTitle(session)}</Text>
+        <View style={styles.sessionMeta}>
+          <Text style={s.caption}>{session.profile || 'Personal'}</Text>
+          <SessionStatus session={session} offline={offline} />
+          {showPane && !!session.terminal && <Text style={s.caption} numberOfLines={1}>Pane {session.terminal}</Text>}
+        </View>
       </View>
-    </View>
-    {selected ? <Check size={19} color={color.lime} /> : <ChevronRight size={18} color={color.muted} />}
-  </Pressable>;
+      {selected && <Check size={19} color={color.lime} />}
+    </Pressable>
+    <Pressable accessibilityRole="button" accessibilityLabel={`Options for ${sessionTitle(session)}`} disabled={disabled}
+      onPress={() => onOptions(session)} style={({ pressed }) => [s.iconButton, styles.options, pressed && s.pressed]}>
+      <Ellipsis size={21} color={color.muted} />
+    </Pressable>
+  </View>;
 }
 
-export function SessionBrowser({ spaces, sessions, selected, loading, offline, disabled, onSelect, onNew }: Props) {
+export function SessionBrowser({ spaces, sessions, selected, loading, offline, disabled, onSelect, onOptions, onNew }: Props) {
   const { grouped, other } = useMemo(() => {
     const grouped = new Map(spaces.map(space => [space.id, [] as Session[]]));
     const other: Session[] = [];
@@ -68,7 +78,7 @@ export function SessionBrowser({ spaces, sessions, selected, loading, offline, d
       {group.map((session, index) => <View key={session.id}>
         {index > 0 && <View style={styles.separator} />}
         <SessionRow session={session} selected={session.id === selected} disabled={disabled} offline={offline}
-          showPane={!!session.tab && (tabs.get(session.tab) ?? 0) > 1} onSelect={onSelect} />
+          showPane={!!session.tab && (tabs.get(session.tab) ?? 0) > 1} onSelect={onSelect} onOptions={onOptions} />
       </View>)}
     </View>;
   }
@@ -113,7 +123,8 @@ const styles = StyleSheet.create({
   spaceDetails: { flex: 1, gap: 5 },
   inactive: { color: color.muted },
   group: { backgroundColor: color.panel, borderRadius: 18 },
-  session: { minHeight: 64, paddingHorizontal: 15, paddingVertical: 12 },
+  session: { flex: 1, minHeight: 64, paddingLeft: 15, paddingVertical: 12 },
+  options: { marginRight: 5 },
   sessionDetails: { flex: 1, gap: 3 },
   sessionMeta: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 12 },
   separator: { height: StyleSheet.hairlineWidth, backgroundColor: color.line, marginLeft: 15 },

@@ -29,4 +29,5 @@ export type Space = {
 };
 
 export type Thread = Session & { messages: Message[] };
+export type TerminalOutput = { text: string; activity?: string };
 export type Pairing = { origin: string; token: string };

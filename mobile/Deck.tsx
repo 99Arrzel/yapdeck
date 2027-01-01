@@ -1,11 +1,13 @@
 import { type ComponentRef, useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Bell, BellRing, ChevronDown, Link2Off, Radio, X } from 'lucide-react-native';
+import { Bell, BellRing, ChevronDown, Ellipsis, Link2Off, Radio, X } from 'lucide-react-native';
 import type { Pairing, Session, Space, Thread } from '../shared';
 import { post, saveDevice } from './api';
 import { changeAlerts, listenForAlerts } from './alerts';
+import { LiveOutput } from './LiveOutput';
 import { NewSession } from './NewSession';
 import { SessionBrowser, SessionStatus, sessionTab, sessionTitle } from './SessionBrowser';
+import { SessionOptions } from './SessionOptions';
 import { useSessions } from './useSessions';
 import { Voice } from './Voice';
 import { Brand, color, s } from './ui';
@@ -14,7 +16,7 @@ const noSpaces: Space[] = [];
 const noSessions: Session[] = [];
 const noProfiles: string[] = [];
 
-type Screen = { kind: 'browser' } | { kind: 'new'; spaceId: string; spaceLabel: string } | { kind: 'session' };
+type Screen = { kind: 'browser' } | { kind: 'new'; spaceId: string; spaceLabel: string } | { kind: 'session'; live?: boolean };
 
 function Chat({ thread, composing, blocked, offline }: { thread: Thread; composing: boolean; blocked: boolean; offline: boolean }) {
   const canAsk = !blocked && !offline;
@@ -49,6 +51,7 @@ function Chat({ thread, composing, blocked, offline }: { thread: Thread; composi
 
 export function Deck({ device, disconnect }: { device: Pairing; disconnect: () => void }) {
   const [selection, select] = useState<{ id: string; fresh: boolean }>();
+  const [options, setOptions] = useState<Session>();
   const [screen, setScreen] = useState<Screen>({ kind: 'browser' });
   const [locked, setLocked] = useState(false);
   const [confirm, setConfirm] = useState(false);
@@ -79,6 +82,14 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
   const launchDelayed = openingNew && delayed === selected;
   useEffect(() => { if (current) setLast(current); }, [current]);
   useEffect(() => {
+    // A pane can also be closed from the desktop. Don't discard an in-flight recording.
+    if (!state || offline || locked || options || !selected || last?.id !== selected || summary) return;
+    select(undefined);
+    setLast(undefined);
+    if (screen.kind === 'session') setScreen({ kind: 'browser' });
+    setNotice('Session no longer live.');
+  }, [state, offline, locked, options, selected, last, summary, screen.kind]);
+  useEffect(() => {
     if (!openingNew || !selected) return;
     const timer = setTimeout(() => setDelayed(selected), 15_000);
     return () => clearTimeout(timer);
@@ -88,7 +99,7 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
     return () => { void subscription.then(listener => listener?.remove()); };
   }, []);
   useEffect(() => {
-    if (!requested || !state || offline || locked || composing.current || unpairing || revoking.current || screen.kind === 'new') return;
+    if (!requested || !state || offline || locked || options || composing.current || unpairing || revoking.current || screen.kind === 'new') return;
     if (state.sessions.some(session => session.id === requested)) {
       select({ id: requested, fresh: false });
       setScreen({ kind: 'session' });
@@ -96,16 +107,34 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
       setNotice('');
     } else setNotice('The session for this alert has closed.');
     setRequested(undefined);
-  }, [state, offline, locked, requested, unpairing, screen.kind]);
+  }, [state, offline, locked, options, requested, unpairing, screen.kind]);
 
-  function open(id: string, fresh: boolean) {
+  function open(id: string, fresh: boolean, live = false) {
     if (composing.current || revoking.current) return;
+    setOptions(undefined);
     select({ id, fresh });
-    setScreen({ kind: 'session' });
+    setScreen({ kind: 'session', live });
     setConfirm(false);
     setNotice('');
     setRequested(undefined);
     if (fresh || id === selected) refresh();
+  }
+
+  function showOptions(target: Session) {
+    if (composing.current || revoking.current) return;
+    setConfirm(false);
+    setOptions(target);
+  }
+
+  function closed(id: string, pending: boolean) {
+    setOptions(undefined);
+    if (!pending && selected === id) {
+      select(undefined);
+      setLast(undefined);
+      setScreen({ kind: 'browser' });
+    }
+    setNotice(pending ? 'Shutdown requested. Waiting for OMP to exit.' : 'Session closed.');
+    refresh();
   }
 
   function browse() {
@@ -151,11 +180,22 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
   return <View style={s.frame}>
     <View style={s.header}>
       <Brand />
-      <Pressable accessibilityRole="button" accessibilityLabel={state?.push ? 'Disable reply alerts' : 'Enable reply alerts'}
-        style={s.iconButton} disabled={alertsBusy || unpairing || !!offline || !state} onPress={toggleAlerts}>
-        {alertsBusy ? <ActivityIndicator color={color.lime} /> : state?.push ? <BellRing size={20} color={color.lime} /> : <Bell size={20} color={color.white} />}
-      </Pressable>
+      <View style={s.row}>
+        {screen.kind === 'session' && summary && <Pressable accessibilityRole="button" accessibilityLabel="Session options"
+          style={[s.iconButton, locked && s.disabled]} disabled={locked} onPress={() => showOptions(summary)}>
+          <Ellipsis color={color.white} size={22} />
+        </Pressable>}
+        <Pressable accessibilityRole="button" accessibilityLabel={state?.push ? 'Disable reply alerts' : 'Enable reply alerts'}
+          style={s.iconButton} disabled={alertsBusy || unpairing || !!offline || !state} onPress={toggleAlerts}>
+          {alertsBusy ? <ActivityIndicator color={color.lime} /> : state?.push ? <BellRing size={20} color={color.lime} /> : <Bell size={20} color={color.white} />}
+        </Pressable>
+      </View>
     </View>
+    {options && <SessionOptions device={device} session={options} offline={!!offline}
+      space={spaces.find(space => space.id === options.spaceId)?.name}
+      dismiss={() => setOptions(undefined)} closed={pending => closed(options.id, pending)}
+      live={options.terminal && !(screen.kind === 'session' && screen.live) ? () => open(options.id, false, true) : undefined}
+      open={screen.kind === 'browser' || (screen.kind === 'session' && screen.live) ? () => open(options.id, false) : undefined} />}
     {!!offline && <Text accessibilityLiveRegion="polite" style={s.error}>{offline}</Text>}
     {!!notice && <Pressable accessibilityRole="button" accessibilityHint="Dismisses this message"
       style={[s.card, s.between, styles.notice]} onPress={() => setNotice('')}>
@@ -177,7 +217,7 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
         </Pressable>}
       </View>
       <SessionBrowser spaces={spaces} sessions={state?.sessions ?? noSessions} selected={selected} offline={!!offline}
-        loading={!state && !offline} disabled={unpairing} onSelect={id => open(id, false)} onNew={(space, number) => {
+        loading={!state && !offline} disabled={unpairing} onSelect={id => open(id, false)} onOptions={showOptions} onNew={(space, number) => {
           if (revoking.current) return;
           setConfirm(false);
           setNotice('');
@@ -213,7 +253,8 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
       </Pressable>
       {thread ? <>
         {!current && !offline && <Text style={s.error}>Session unavailable. Open Sessions to choose another.</Text>}
-        <Chat key={thread.id} thread={thread} composing={locked} blocked={blocked} offline={unavailable} />
+        {screen.live ? <LiveOutput key={thread.id} device={device} id={thread.id} onChat={() => setScreen({ kind: 'session' })} />
+          : <Chat key={thread.id} thread={thread} composing={locked} blocked={blocked} offline={unavailable} />}
         <Voice key={`voice-${thread.id}`} device={device} thread={thread} offline={unavailable} blocked={blocked} refresh={refresh} lock={lock} />
       </> : <View style={s.center}>
         {!offline && !launchDelayed && (openingNew || !!summary) && <ActivityIndicator color={color.lime} />}

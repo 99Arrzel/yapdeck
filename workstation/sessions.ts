@@ -1,7 +1,7 @@
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Session, Thread } from '../shared';
-import { control, inventory, launch } from './herdr';
+import { closeSession, control, inventory, launch } from './herdr';
 import { readJournal } from './journal';
 import { socketDir } from './paths';
 
@@ -76,6 +76,14 @@ export async function createSession(body: string) {
 export async function sessionRequest(id: string, action: string, body: string) {
   const { agents } = await inventory();
   const target = agents.find(agent => agent.session.id === id);
+  if (action === 'close') {
+    if (target && await closeSession(target)) return Response.json({ ok: true });
+    if (!target) {
+      const result = await extension(id, 'close', body);
+      if (result?.ok) return result;
+    }
+    return Response.json({ error: 'Could not confirm closure. Check the live session list.' }, { status: 409 });
+  }
   if (target?.session.blocked) return Response.json({ error: 'Answer the open dialog in Herdr first.' }, { status: 409 });
   if (!target || target.socket) return extension(target?.socket ?? id, action, body);
   if (action === 'stop') return await control(target, 'stop', '') ? Response.json({ ok: true }) : undefined;

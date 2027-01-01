@@ -2,12 +2,12 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
-import type { Session, Space } from '../shared';
+import type { Session, Space, TerminalOutput } from '../shared';
 import { socketDir } from './paths';
 
 interface WindowSpace {
   id: string; name: string; folder: string; active: boolean; machine: string | null;
-  tabs: { name: string; active: boolean; terminals: { terminal: string }[] }[];
+  tabs: { name: string; active: boolean; terminals: { terminal: string; pane: string }[] }[];
 }
 interface Terminal {
   address: string; name: string | null; agent: string; state: string; cwd: string;
@@ -15,9 +15,9 @@ interface Terminal {
 interface Detail extends Terminal {
   foreground?: { pid: number; name: string; argv: string[]; cwd: string };
   title: string | null; created_ms: number; labels: Record<string, string>;
-  status?: { app?: string; state: string };
+  status?: { app?: string; state: string; msg?: string };
 }
-type Agent = { session: Session; journal?: string; socket?: string; cwd: string; status: string };
+type Agent = { session: Session; journal?: string; socket?: string; pane?: string; cwd: string; status: string; activity?: string };
 
 async function command<T>(argv: string[], timeout = 2500): Promise<T | undefined> {
   const proc = Bun.spawn(argv, { stdout: 'pipe', stderr: 'ignore', timeout });
@@ -103,7 +103,7 @@ async function inspect(address: string, owners: Map<string, string>): Promise<Ag
   const cwd = fg.cwd || detail.cwd;
   const title = detail.title?.replace(/^π\s*[:>]\s*/, '').replace(/^\p{Co}\s*/u, '').trim();
   return {
-    cwd, journal, socket: files.socket, status: detail.status.state,
+    cwd, journal, socket: files.socket, status: detail.status.state, activity: detail.status.msg,
     session: {
       id: identity(address, `${detail.created_ms}:${fg.pid}`, sessionId),
       terminal: address, profile, project: basename(cwd), title: title || detail.name || 'Untitled session',
@@ -143,9 +143,10 @@ export async function inventory() {
       folders.set(path, { id, label, profile: named.includes(profile) ? profile : '' });
     }
     for (const tab of space.tabs) {
-      for (const { terminal } of tab.terminals) {
+      for (const { terminal, pane } of tab.terminals) {
         const agent = byAddress.get(terminal);
         if (!agent) continue;
+        agent.pane = pane;
         Object.assign(agent.session, { spaceId: space.id, tab: tab.name, active: tab.active });
         addFolder(agent.cwd, agent.session.profile, tab.active);
         agents.push(agent);
@@ -180,6 +181,35 @@ export async function launch(spaceId: string, folderId: string, profile: string)
   })], 5000);
   if (!result?.terminal) throw new Error('Herdr could not create a tab.');
   return { id: key(result.terminal, id) };
+}
+
+export async function terminalOutput(id: string): Promise<TerminalOutput | undefined> {
+  // Only terminals discovered by the bridge are addressable. Recheck after
+  // capture so a shell or a different agent taking over a pane isn't exposed.
+  for (const [address, identity] of identities) {
+    if (identity.id !== id) continue;
+    const before = await inspect(address, new Map());
+    if (before?.session.id !== id) return;
+    const screen = await command<{ text: string }>(['hc', 'read', address, '--json', '--lines', '0']);
+    if (!screen) return;
+    const after = await inspect(address, new Map());
+    if (after?.session.id !== id) return;
+    return { text: screen.text, activity: after.activity };
+  }
+}
+
+export async function closeSession(agent: Agent) {
+  const address = agent.session.terminal!;
+  const live = await inspect(address, new Map());
+  if (!live || live.session.id !== agent.session.id) return false;
+
+  // Never close a tab by number: its other panes may belong to unrelated work.
+  if (agent.pane) {
+    const closed = await command<{ ok: boolean }>(['herdr-app', 'do', 'pane.close', '--pane', agent.pane]);
+    return closed?.ok === true;
+  }
+  const result = await command<Terminal>(['hc', 'kill', address, '--json'], 6000);
+  return result?.state === 'finished';
 }
 
 export async function control(agent: Agent, action: 'ask' | 'stop', text: string) {

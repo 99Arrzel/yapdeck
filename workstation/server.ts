@@ -1,4 +1,5 @@
 import { authorize, redeem, revoke, setPush } from './auth';
+import { terminalOutput } from './herdr';
 import { monitor, watch } from './notifications';
 import { createSession, sessionRequest, sessions } from './sessions';
 import { transcribe } from './transcribe';
@@ -8,6 +9,13 @@ let decoding = false;
 
 function problem(status: number, error: string) {
   return Response.json({ error }, { status });
+}
+
+function snapshot(request: Request, value: object) {
+  const json = JSON.stringify(value);
+  const etag = `"${Bun.hash(json)}"`;
+  if (request.headers.get('If-None-Match') === etag) return new Response(null, { status: 304 });
+  return new Response(json, { headers: { 'Content-Type': 'application/json', ETag: etag } });
 }
 
 async function handle(request: Request) {
@@ -23,9 +31,12 @@ async function handle(request: Request) {
   if (!device) return problem(401, 'Access revoked. Pair again.');
   if (pathname === '/state' && request.method === 'GET') {
     const state = await sessions(searchParams.get('session'));
-    const etag = `"${Bun.hash(JSON.stringify([state, !!device.push]))}"`;
-    if (request.headers.get('If-None-Match') === etag) return new Response(null, { status: 304 });
-    return Response.json({ ...state, push: !!device.push }, { headers: { ETag: etag } });
+    return snapshot(request, { ...state, push: !!device.push });
+  }
+  const output = pathname.match(/^\/sessions\/([0-9a-f-]{36})\/output$/);
+  if (output && request.method === 'GET') {
+    const screen = await terminalOutput(output[1]);
+    return screen ? snapshot(request, screen) : problem(409, 'Waiting for the Herdr terminal.');
   }
   if (!post) return problem(404, 'Unknown request.');
   if (pathname === '/unpair') {
@@ -56,7 +67,7 @@ async function handle(request: Request) {
     if (!authorize(token)) return problem(401, 'Access revoked.');
     return createSession(body);
   }
-  const match = pathname.match(/^\/sessions\/([0-9a-f-]{36})\/(ask|stop)$/);
+  const match = pathname.match(/^\/sessions\/([0-9a-f-]{36})\/(ask|stop|close)$/);
   if (match) {
     const [, id, action] = match;
     const body = await request.text();

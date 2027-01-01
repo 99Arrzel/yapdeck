@@ -33,6 +33,7 @@ interface Context {
   isIdle(): boolean;
   hasPendingMessages(): boolean;
   abort(): void;
+  shutdown(): void;
 }
 
 type Handler = (event: unknown, ctx: Context) => void | Promise<void>;
@@ -154,6 +155,16 @@ export default function yapDeck(pi: ExtensionAPI): void {
           }
           return Response.json({ ok: true });
         }
+        case '/close':
+          if (request.method !== 'POST') return failure(405, 'Method not allowed', 'POST');
+          // OMP owns shutdown. In RPC mode it drains work at the next host
+          // command boundary, so acknowledge the request, not process exit.
+          setImmediate(() => {
+            if (!isLive(session)) return;
+            if (!session.ctx.isIdle()) session.ctx.abort();
+            session.ctx.shutdown();
+          });
+          return Response.json({ ok: true, pending: true }, { status: 202 });
         case '/stop':
           if (request.method !== 'POST') return failure(405, 'Method not allowed', 'POST');
           session.ctx.abort();
