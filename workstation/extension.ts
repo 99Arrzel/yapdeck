@@ -71,7 +71,7 @@ interface LiveSession {
   id: string;
   ompId: string;
   ctx: Context;
-  requests: Set<string>;
+  requests: Map<string, boolean>;
   photos: Map<string, { token: string; image: Upload }>;
   pending: number;
   error?: string;
@@ -218,11 +218,12 @@ export default function yapDeck(pi: ExtensionAPI): void {
           const { id, images } = prompt;
           const text = prompt.dictated ? `[dictated] ${prompt.text}` : prompt.text;
           if (!session.requests.has(id)) {
+            const queued = snapshot(session).busy;
             // OMP starts an idle turn or steers a busy one when deliverAs is omitted.
             const delivery = pi.sendUserMessage(images ? [
               { type: 'text', text }, ...images.map(({ mimeType, data }) => ({ type: 'image' as const, mimeType, data })),
             ] : text);
-            session.requests.add(id);
+            session.requests.set(id, queued);
             session.pending++;
             session.error = undefined;
             void delivery.catch(error => {
@@ -231,7 +232,7 @@ export default function yapDeck(pi: ExtensionAPI): void {
               session.pending--;
             });
           }
-          return Response.json({ ok: true });
+          return Response.json({ ok: true, queued: session.requests.get(id) });
         }
         case '/close':
           if (request.method !== 'POST') return failure(405, 'Method not allowed', 'POST');
@@ -267,7 +268,7 @@ export default function yapDeck(pi: ExtensionAPI): void {
     try {
       const id = crypto.randomUUID();
       const path = join(socketDir, `${id}.sock`);
-      const session: LiveSession = { id, ompId: ctx.sessionManager.getSessionId(), ctx, requests: new Set(), photos: new Map(), pending: 0 };
+      const session: LiveSession = { id, ompId: ctx.sessionManager.getSessionId(), ctx, requests: new Map(), photos: new Map(), pending: 0 };
       const server = Bun.serve({ unix: path, fetch: request => handle(request, session) });
       active = {
         session,

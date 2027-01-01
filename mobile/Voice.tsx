@@ -14,6 +14,7 @@ import { Signal, color, s } from './ui';
 type Props = {
   device: Pairing; thread: Thread; offline: boolean; blocked: boolean; refresh: () => void; lock: (locked: boolean) => void;
   commands: (initial?: Invocation, complete?: () => void) => void;
+  send: (prompt: Prompt) => Promise<void>;
 };
 
 const emptyImages: Upload[] = [];
@@ -46,7 +47,7 @@ const Transcript = memo(function Transcript({ committed, partial }: { committed:
   </ScrollView>;
 });
 
-export function Voice({ device, thread, offline, blocked, refresh, lock, commands }: Props) {
+export function Voice({ device, thread, offline, blocked, refresh, lock, commands, send }: Props) {
   const [literal, setLiteral] = useState(false);
   const [draft, setDraft] = useState<Prompt>();
   const [pending, setPending] = useState('');
@@ -158,10 +159,21 @@ export function Voice({ device, thread, offline, blocked, refresh, lock, command
     const hasText = !!prompt?.text.trim();
     if (action === 'ask' && !hasText && !prompt?.images?.length) return;
     setAttachments(false);
-    void run(action === 'ask' ? 'Sending…' : 'Stopping…', async () => {
+    void run(prompt ? 'Sending…' : 'Stopping…', async () => {
       try {
-        await post(device, `${path}/${action}`, prompt && (hasText ? prompt : { ...prompt, text: '' }));
-        if (prompt) updateDraft(null);
+        if (!prompt) {
+          await post(device, `${path}/stop`);
+          return;
+        }
+        updateDraft(null);
+        try {
+          await send(hasText ? prompt : { ...prompt, text: '' });
+        } catch (cause) {
+          // Keep the original request ID, so a retry cannot submit the same turn twice.
+          currentDraft.current = prompt;
+          setDraft(prompt);
+          throw cause;
+        }
       } finally {
         refresh();
       }
@@ -209,7 +221,7 @@ export function Voice({ device, thread, offline, blocked, refresh, lock, command
         </Pressable>
       </View>
     </View>}
-    {!!pending && <View style={styles.status}>
+    {!!pending && pending !== 'Sending…' && <View style={styles.status}>
       <ActivityIndicator size="small" color={color.lime} />
       <Text accessibilityLiveRegion="polite" style={s.caption}>{pending}</Text>
     </View>}

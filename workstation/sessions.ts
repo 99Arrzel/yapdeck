@@ -240,6 +240,6 @@ export async function sessionRequest(id: string, action: string, body: string) {
     if (!await control(target, 'ask', prompt)) {
       return Response.json({ error: 'Delivery not confirmed. Check the session before sending again.' }, { status: 409 });
     }
-    return Response.json({ ok: true });
+    return Response.json({ ok: true, queued: target.session.busy });
   });
 }

@@ -1,14 +1,15 @@
-import { type ComponentRef, useCallback, useEffect, useRef, useState } from 'react';
+import { type ComponentRef, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Bell, BellRing, ChevronDown, Ellipsis, Link2Off, Radio, Settings, X } from 'lucide-react-native';
-import type { Pairing, Session, Space, Thread } from '../shared';
+import { Bell, BellRing, Check, ChevronDown, Clock3, Ellipsis, Link2Off, Radio, Settings, X } from 'lucide-react-native';
+import type { Pairing, Prompt, Session, Space, Thread } from '../shared';
 import { post, saveDevice } from './api';
 import { listenForAlerts } from './alerts';
 import { AlertSettings } from './AlertSettings';
 import { CommandOutput } from './CommandOutput';
 import type { Invocation } from './CommandPreview';
 import { OmpCommands } from './OmpCommands';
+import { Outbox, type Outgoing } from './outbox';
 import { DisplaySettings, loadDisplay } from './DisplaySettings';
 import { DiagramProvider } from './Diagrams';
 import { LiveOutput } from './LiveOutput';
@@ -26,13 +27,39 @@ const noProfiles: string[] = [];
 
 type Screen = { kind: 'browser' } | { kind: 'new'; spaceId: string; spaceLabel: string } | { kind: 'session' };
 
-function Chat({ device, thread, composing, blocked, offline }: {
-  device: Pairing; thread: Thread; composing: boolean; blocked: boolean; offline: boolean;
+function PendingMessages({ device, session, items }: { device: Pairing; session: string; items: Outgoing[] }) {
+  return items.map(({ prompt, status, time }) => <View key={prompt.id}
+    style={[s.card, styles.bubble, styles.pending, !!prompt.images?.length && styles.photoBubble]}>
+    <View style={s.row}>
+      <Text style={[s.label, { color: color.muted }]}>YOU</Text>
+      <Text style={s.caption}>{new Date(time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</Text>
+      <View style={styles.receipt}>
+        {status === 'sending' ? <ActivityIndicator size="small" color={color.muted} /> : status === 'queued'
+          ? <Clock3 size={14} color={color.lime} /> : <Check size={14} color={color.muted} />}
+        <Text accessibilityLiveRegion="polite" style={[s.caption, status === 'queued' && styles.queued]}>
+          {status === 'sending' ? 'Sending…' : status === 'queued' ? 'Queued' : 'Sent'}
+        </Text>
+      </View>
+    </View>
+    {prompt.images?.map((image, i) => <InlineImage key={i} device={device} session={session}
+      src={`data:${image.mimeType};base64,${image.data}`} alt={`Outgoing photo ${i + 1}`} />)}
+    {!!prompt.text && <Text selectable style={s.body}>{prompt.text}</Text>}
+  </View>);
+}
+
+function Chat({ device, thread, composing, blocked, offline, outgoing }: {
+  device: Pairing; thread: Thread; composing: boolean; blocked: boolean; offline: boolean; outgoing?: Outgoing[];
 }) {
   const canAsk = !blocked && !offline;
   const working = canAsk && thread.busy;
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const pinned = useRef(true);
+  const latest = outgoing?.at(-1);
+  useLayoutEffect(() => {
+    if (latest?.status !== 'sending') return;
+    pinned.current = true;
+    scroll.current?.scrollToEnd({ animated: false });
+  }, [latest]);
   return <DiagramProvider device={device}><ScrollView ref={scroll} style={{ flex: 1 }} showsVerticalScrollIndicator={false}
     keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled"
     onLayout={() => { if (pinned.current) scroll.current?.scrollToEnd({ animated: false }); }}
@@ -41,7 +68,7 @@ function Chat({ device, thread, composing, blocked, offline }: {
     onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) => {
       pinned.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 80;
     }} scrollEventThrottle={100}>
-    {!thread.messages.length && !working && !composing && <View style={s.center}>
+    {!thread.messages.length && !outgoing && !working && !composing && <View style={s.center}>
       <Radio size={40} color={color.lime} />
       <Text style={s.title}>{canAsk ? 'What should we work on?' : 'No messages yet'}</Text>
       {canAsk && <Text style={s.note}>Type, speak or share a photo with your agent.</Text>}
@@ -62,6 +89,7 @@ function Chat({ device, thread, composing, blocked, offline }: {
         </> : <MessageBody device={device} session={thread.id} images={thread.images} text={message.text} />}
       </View>;
     })}
+    {outgoing && <PendingMessages device={device} session={thread.id} items={outgoing} />}
     {working && <View style={s.row}><ActivityIndicator color={color.lime} /><Text style={s.muted}>Agent working…</Text></View>}
     {!!thread.error && <Text style={s.error}>{thread.error}</Text>}
   </ScrollView></DiagramProvider>;
@@ -102,6 +130,29 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
   const [last, setLast] = useState<Thread>();
   const [delayed, setDelayed] = useState<string>();
   const current = state?.thread?.id === selected ? state.thread : undefined;
+  const [outbox] = useState(() => new Outbox());
+  const [outgoing, setOutgoing] = useState<Outgoing[]>();
+  useLayoutEffect(() => {
+    if (state) outbox.prune(state.sessions);
+    if (current) outbox.sync(current);
+    setOutgoing(selected ? outbox.items(selected) : undefined);
+  }, [state, current, selected, outbox]);
+
+  async function send(prompt: Prompt) {
+    if (!current) throw new Error('Session unavailable.');
+    const id = current.id;
+    outbox.send(current, prompt);
+    setOutgoing(outbox.items(id));
+    try {
+      const { queued = current.busy } = await post<{ queued?: boolean }>(device, `/sessions/${id}/ask`, prompt);
+      outbox.settle(id, prompt.id, queued ? 'queued' : 'sent');
+    } catch (error) {
+      // A receipt in the journal is definitive, even if the HTTP reply was lost.
+      if (outbox.settle(id, prompt.id, 'failed')) throw error;
+    } finally {
+      setOutgoing(outbox.items(id));
+    }
+  }
   const thread = current ?? (last?.id === selected ? last : undefined);
   const summary = state?.sessions.find(session => session.id === selected);
   const session = summary ?? thread;
@@ -294,9 +345,9 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
       </Pressable>
       {thread ? <>
         {!current && !offline && <Text style={s.error}>Session unavailable. Open Sessions to choose another.</Text>}
-        <Conversation key={thread.id} device={device} thread={thread} composing={locked} blocked={blocked}
+        <Conversation key={thread.id} device={device} thread={thread} composing={locked} blocked={blocked} outgoing={outgoing}
           offline={unavailable} live={display.live && !!thread.terminal} wrap={display.wrap} />
-        <Voice key={`voice-${thread.id}`} device={device} thread={thread} offline={unavailable} blocked={blocked} refresh={refresh} lock={lock}
+        <Voice key={`voice-${thread.id}`} device={device} thread={thread} offline={unavailable} blocked={blocked} refresh={refresh} lock={lock} send={send}
           commands={(initial, complete) => { Keyboard.dismiss(); setCommands({ initial, complete }); }} />
       </> : <View style={s.center}>
         {!offline && !launchDelayed && (openingNew || !!summary) && <ActivityIndicator color={color.lime} />}
@@ -314,7 +365,12 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
 function Conversation({ live, wrap, ...props }: Parameters<typeof Chat>[0] & { live: boolean; wrap: boolean }) {
   const [showChat, setShowChat] = useState(false);
   if (!live) return <Chat {...props} />;
-  if (!showChat) return <LiveOutput device={props.device} thread={props.thread} wrap={wrap} openChat={() => setShowChat(true)} />;
+  if (!showChat) return <>
+    <LiveOutput device={props.device} thread={props.thread} wrap={wrap} openChat={() => setShowChat(true)} />
+    {props.outgoing && <ScrollView style={styles.liveQueue} contentContainerStyle={{ gap: 8 }}>
+      <PendingMessages device={props.device} session={props.thread.id} items={props.outgoing} />
+    </ScrollView>}
+  </>;
   return <>
     <Pressable accessibilityRole="button" accessibilityLabel="Back to live output" style={[styles.textButton, s.between]} onPress={() => setShowChat(false)}>
       <Text style={s.label}>CHAT</Text><Text style={styles.link}>Back to live output</Text>
@@ -326,6 +382,10 @@ function Conversation({ live, wrap, ...props }: Parameters<typeof Chat>[0] & { l
 const styles = StyleSheet.create({
   compact: { paddingVertical: 8, minHeight: 44 },
   bubble: { maxWidth: '91%', alignSelf: 'flex-end', borderBottomRightRadius: 5 },
+  pending: { borderWidth: 1, borderColor: color.line },
+  receipt: { flexDirection: 'row', gap: 5, marginLeft: 'auto', alignItems: 'center' },
+  queued: { color: color.lime },
+  liveQueue: { flexGrow: 0, maxHeight: '30%', marginTop: 8 },
   photoBubble: { width: '91%' },
   details: { flex: 1, gap: 3 },
   browserHeader: { minHeight: 56, marginBottom: 12 },
