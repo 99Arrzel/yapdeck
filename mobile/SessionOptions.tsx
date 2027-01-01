@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { CircleX, MessageCircle, SquareTerminal, X } from 'lucide-react-native';
+import { CircleX, MessageCircle, X } from 'lucide-react-native';
 import type { Pairing, Session } from '../shared';
 import { post } from './api';
 import { sessionTab, sessionTitle } from './SessionBrowser';
@@ -14,11 +14,10 @@ type Props = {
   offline: boolean;
   dismiss: () => void;
   open?: () => void;
-  live?: () => void;
   closed: (pending: boolean) => void;
 };
 
-export function SessionOptions({ device, session, space, offline, dismiss, open, live, closed }: Props) {
+export function SessionOptions({ device, session, space, offline, dismiss, open, closed }: Props) {
   const [confirm, setConfirm] = useState(false);
   const [closing, setClosing] = useState(false);
   const [error, setError] = useState('');
@@ -62,10 +61,7 @@ export function SessionOptions({ device, session, space, offline, dismiss, open,
         </Text>}
         {offline || error ? <Text accessibilityLiveRegion="polite" style={s.error}>{offline ? 'Workstation offline.' : error}</Text> : null}
         {!confirm && open && <Pressable accessibilityRole="button" onPress={open} style={[styles.action, s.row]}>
-          <MessageCircle size={20} color={color.white} /><Text style={s.body}>Open conversation</Text>
-        </Pressable>}
-        {!confirm && live && <Pressable accessibilityRole="button" onPress={live} style={[styles.action, s.row]}>
-          <SquareTerminal size={20} color={color.lime} /><Text style={s.body}>Live output</Text>
+          <MessageCircle size={20} color={color.white} /><Text style={s.body}>Open session</Text>
         </Pressable>}
         <Pressable accessibilityRole="button" disabled={closing || offline} onPress={close}
           style={({ pressed }) => [styles.action, s.row, confirm && styles.confirm, offline && s.disabled, pressed && s.pressed]}>

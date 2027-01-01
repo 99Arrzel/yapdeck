@@ -1,9 +1,10 @@
 import { type ComponentRef, useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Bell, BellRing, ChevronDown, Ellipsis, Link2Off, Radio, X } from 'lucide-react-native';
+import { Bell, BellRing, ChevronDown, Ellipsis, Link2Off, Radio, Settings, X } from 'lucide-react-native';
 import type { Pairing, Session, Space, Thread } from '../shared';
 import { post, saveDevice } from './api';
 import { changeAlerts, listenForAlerts } from './alerts';
+import { DisplaySettings, loadDisplay } from './DisplaySettings';
 import { LiveOutput } from './LiveOutput';
 import { NewSession } from './NewSession';
 import { SessionBrowser, SessionStatus, sessionTab, sessionTitle } from './SessionBrowser';
@@ -16,7 +17,7 @@ const noSpaces: Space[] = [];
 const noSessions: Session[] = [];
 const noProfiles: string[] = [];
 
-type Screen = { kind: 'browser' } | { kind: 'new'; spaceId: string; spaceLabel: string } | { kind: 'session'; live?: boolean };
+type Screen = { kind: 'browser' } | { kind: 'new'; spaceId: string; spaceLabel: string } | { kind: 'session' };
 
 function Chat({ thread, composing, blocked, offline }: { thread: Thread; composing: boolean; blocked: boolean; offline: boolean }) {
   const canAsk = !blocked && !offline;
@@ -52,6 +53,8 @@ function Chat({ thread, composing, blocked, offline }: { thread: Thread; composi
 export function Deck({ device, disconnect }: { device: Pairing; disconnect: () => void }) {
   const [selection, select] = useState<{ id: string; fresh: boolean }>();
   const [options, setOptions] = useState<Session>();
+  const [settings, setSettings] = useState(false);
+  const [display, setDisplay] = useState(loadDisplay);
   const [screen, setScreen] = useState<Screen>({ kind: 'browser' });
   const [locked, setLocked] = useState(false);
   const [confirm, setConfirm] = useState(false);
@@ -99,7 +102,7 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
     return () => { void subscription.then(listener => listener?.remove()); };
   }, []);
   useEffect(() => {
-    if (!requested || !state || offline || locked || options || composing.current || unpairing || revoking.current || screen.kind === 'new') return;
+    if (!requested || !state || offline || locked || options || settings || composing.current || unpairing || revoking.current || screen.kind === 'new') return;
     if (state.sessions.some(session => session.id === requested)) {
       select({ id: requested, fresh: false });
       setScreen({ kind: 'session' });
@@ -107,13 +110,13 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
       setNotice('');
     } else setNotice('The session for this alert has closed.');
     setRequested(undefined);
-  }, [state, offline, locked, options, requested, unpairing, screen.kind]);
+  }, [state, offline, locked, options, settings, requested, unpairing, screen.kind]);
 
-  function open(id: string, fresh: boolean, live = false) {
+  function open(id: string, fresh: boolean) {
     if (composing.current || revoking.current) return;
     setOptions(undefined);
     select({ id, fresh });
-    setScreen({ kind: 'session', live });
+    setScreen({ kind: 'session' });
     setConfirm(false);
     setNotice('');
     setRequested(undefined);
@@ -179,23 +182,28 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
 
   return <View style={s.frame}>
     <View style={s.header}>
-      <Brand />
       <View style={s.row}>
-        {screen.kind === 'session' && summary && <Pressable accessibilityRole="button" accessibilityLabel="Session options"
-          style={[s.iconButton, locked && s.disabled]} disabled={locked} onPress={() => showOptions(summary)}>
-          <Ellipsis color={color.white} size={22} />
-        </Pressable>}
+        <Pressable accessibilityRole="button" accessibilityLabel="Settings" style={s.iconButton} onPress={() => setSettings(true)}>
+          <Settings color={color.white} size={21} />
+        </Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel={state?.push ? 'Disable reply alerts' : 'Enable reply alerts'}
           style={s.iconButton} disabled={alertsBusy || unpairing || !!offline || !state} onPress={toggleAlerts}>
           {alertsBusy ? <ActivityIndicator color={color.lime} /> : state?.push ? <BellRing size={20} color={color.lime} /> : <Bell size={20} color={color.white} />}
         </Pressable>
       </View>
+      <Brand />
+      <View style={styles.sessionActions}>
+        {screen.kind === 'session' && summary && <Pressable accessibilityRole="button" accessibilityLabel="Session options"
+          style={[s.iconButton, locked && s.disabled]} disabled={locked} onPress={() => showOptions(summary)}>
+          <Ellipsis color={color.white} size={22} />
+        </Pressable>}
+      </View>
     </View>
+    {settings && <DisplaySettings display={display} change={setDisplay} dismiss={() => setSettings(false)} />}
     {options && <SessionOptions device={device} session={options} offline={!!offline}
       space={spaces.find(space => space.id === options.spaceId)?.name}
       dismiss={() => setOptions(undefined)} closed={pending => closed(options.id, pending)}
-      live={options.terminal && !(screen.kind === 'session' && screen.live) ? () => open(options.id, false, true) : undefined}
-      open={screen.kind === 'browser' || (screen.kind === 'session' && screen.live) ? () => open(options.id, false) : undefined} />}
+      open={screen.kind === 'browser' ? () => open(options.id, false) : undefined} />}
     {!!offline && <Text accessibilityLiveRegion="polite" style={s.error}>{offline}</Text>}
     {!!notice && <Pressable accessibilityRole="button" accessibilityHint="Dismisses this message"
       style={[s.card, s.between, styles.notice]} onPress={() => setNotice('')}>
@@ -253,7 +261,7 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
       </Pressable>
       {thread ? <>
         {!current && !offline && <Text style={s.error}>Session unavailable. Open Sessions to choose another.</Text>}
-        {screen.live ? <LiveOutput key={thread.id} device={device} id={thread.id} onChat={() => setScreen({ kind: 'session' })} />
+        {display.live && thread.terminal ? <LiveOutput key={thread.id} device={device} id={thread.id} wrap={display.wrap} />
           : <Chat key={thread.id} thread={thread} composing={locked} blocked={blocked} offline={unavailable} />}
         <Voice key={`voice-${thread.id}`} device={device} thread={thread} offline={unavailable} blocked={blocked} refresh={refresh} lock={lock} />
       </> : <View style={s.center}>
@@ -271,6 +279,7 @@ export function Deck({ device, disconnect }: { device: Pairing; disconnect: () =
 
 const styles = StyleSheet.create({
   details: { flex: 1, gap: 3 },
+  sessionActions: { width: 98, alignItems: 'flex-end', flexShrink: 1 },
   browserHeader: { minHeight: 56, marginBottom: 12 },
   heading: { color: color.white, fontSize: 30, fontWeight: '700', letterSpacing: -0.9 },
   textButton: { minHeight: 44, justifyContent: 'center' },
