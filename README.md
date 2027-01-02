@@ -32,7 +32,7 @@ bun install --frozen-lockfile
 bun run bridge
 ```
 
-Leave the bridge running. It listens on `127.0.0.1:8787`. Run the remaining commands from the checkout in separate terminals.
+Leave the bridge running. It listens on `127.0.0.1:8787`. Run the remaining commands from the checkout in separate terminals. For an always-on workstation, [install the startup services](#start-after-a-reboot) instead of keeping terminals open.
 
 ### 2. Connect the phone privately
 
@@ -56,6 +56,21 @@ There are **two different QR codes**:
 Expo Go needs the development server on port `8081` to load the app. When away from Wi-Fi, use a reachable private address for Metro, for example `REACT_NATIVE_PACKAGER_HOSTNAME="$(tailscale ip -4)" bun run start`. A [signed build](#signed-iphone-build) includes the app bundle and doesn’t need Metro. Both options need the workstation bridge online.
 
 Already have a private HTTPS reverse proxy? Forward HTTP **and WebSocket upgrades** to the loopback bridge. Run `bun run pair https://workstation.example.com` with your own HTTPS origin, no path or query string.
+
+### Start after a reboot
+
+On Linux with systemd, stop any manually started bridge and Metro first. Keep the Tailscale Serve route from step 2. From the checkout, as the same user who runs OMP, choose **one**:
+
+```sh
+bun run autostart --expo-go   # bridge + Expo Go over Tailscale
+bun run autostart             # bridge only, for a signed app or a second computer
+```
+
+The installer starts and enables user services and prints an Expo Go launch QR if requested. It doesn’t generate a pairing code or change your phone authorization. **For startup before desktop login**, check `loginctl show-user "$USER" -p Linger`. If it says `Linger=no`, run `loginctl enable-linger "$USER"` once. This keeps your user manager running after logout, including your other enabled user services.
+
+- `yapdeck-bridge.service` starts the API and notification monitor. Put optional `YAPDECK_WORKSPACES` and `YAPDECK_HERDR` settings in `~/.config/yapdeck/bridge.env` as `NAME=value` lines with absolute paths. Restart with `systemctl --user restart yapdeck-bridge`.
+- `--expo-go` adds `yapdeck-expo.service` and `yapdeck-tailnet.socket`. Metro listens on loopback. A systemd TCP forwarder listens on this computer’s Tailscale IPv4 address on port `8081`, not your LAN. **Metro has no login:** restrict that port to trusted devices in your tailnet. Run the installer again if you move the checkout, change tool locations or get a new Tailscale IP.
+- Check startup with `systemctl --user status yapdeck-bridge` and `journalctl --user -u yapdeck-bridge -b`. The services restart automatically on process exit. They don’t wake a sleeping PC, launch a graphical desktop, or restore OMP processes from before a reboot.
 
 ## Everyday use
 
@@ -111,7 +126,9 @@ Tap the **bell** on each computer. Select starts, completions, errors, requests 
 
 ### Signed iPhone build
 
-For a standalone install, use an [Expo account and EAS Build](https://docs.expo.dev/build/setup/) with Apple Developer Program membership. Choose your own `ios.bundleIdentifier` in `app.json`, link your own EAS project, and register your test iPhone for internal distribution:
+**You can install YapDeck on an iPhone without Expo Go, Metro, or a public App Store release.** From Linux, use [EAS internal distribution](https://docs.expo.dev/build/internal-distribution/) to build and sign the app in the cloud. This still uses the Expo SDK and requires [Apple Developer Program membership](https://developer.apple.com/programs/enroll/). The free [Personal Team](https://developer.apple.com/help/account/basics/about-your-developer-account/) route needs Xcode on a Mac and a new installation every seven days.
+
+Choose your own `ios.bundleIdentifier` in `app.json`, link your EAS project, and register your iPhone:
 
 ```sh
 bunx --package eas-cli eas login
@@ -120,7 +137,15 @@ bunx --package eas-cli eas device:create
 bunx --package eas-cli eas build --platform ios --profile preview
 ```
 
-Follow the signing and push credential prompts. The `production` profile is for store builds. Keep signing files and Apple credentials out of Git.
+Follow the signing and push credential prompts. Open the private build link on the registered iPhone and tap **Install**. Launch **YapDeck** directly. It has separate storage from Expo Go: pair each computer once with `bun run pair`, then set up notifications again. Redeeming that code replaces the old Expo Go pairing on that computer.
+
+Once you’ve switched, stop the optional Expo Go services and keep the bridge:
+
+```sh
+systemctl --user disable --now yapdeck-tailnet.socket yapdeck-expo.service
+```
+
+The `production` profile is for store builds. Keep signing files and Apple credentials out of Git.
 
 ## Security and privacy
 

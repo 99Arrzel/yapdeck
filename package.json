@@ -9,6 +9,7 @@
     "ios": "expo start --ios",
     "web": "expo start --web",
     "bridge": "bun workstation/server.ts",
+    "autostart": "bun workstation/autostart.ts",
     "omp": "omp -e \"$PWD/workstation/extension.ts\"",
     "pair": "bun workstation/pair.ts",
     "check": "tsc --noEmit && tsc --noEmit -p workstation"
