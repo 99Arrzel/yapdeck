@@ -18,12 +18,13 @@ importScripts('/push.js');
         }
         await cache.put(path, response);
       }));
+      // Replace the offline shell without forcing open chats to navigate or lose a draft.
+      await self.skipWaiting();
     })());
   });
 
   self.addEventListener('activate', event => {
     event.waitUntil((async () => {
-      // Wait for the old worker's clients to close before replacing their offline release.
       const keys = await caches.keys();
       await Promise.all(keys.filter(key => key.startsWith(prefix) && key !== cacheName).map(key => caches.delete(key)));
       await self.clients.claim();

@@ -33,7 +33,7 @@ try {
   await mkdir(release);
   await Promise.all([
     ...files.map(([name, blob]) => Bun.write(join(release, name), blob)),
-    Bun.write(join(release, 'index.html'), html.replace('__YAPDECK_SCRIPT__', script)),
+    Bun.write(join(release, 'index.html'), html.replace('__YAPDECK_SCRIPT__', script).replace('__YAPDECK_VERSION__', version)),
     Bun.write(join(release, 'sw.js'), worker.replace("'__YAPDECK_BUILD__'", JSON.stringify(build))),
   ]);
   try {

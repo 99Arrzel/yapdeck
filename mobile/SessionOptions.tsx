@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
-import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native-web';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native-web';
+import { Sheet } from './Sheet';
 import { CircleX, MessageCircle, Terminal, X } from 'lucide-react';
 import type { Session } from '../shared';
 import type { Computer } from './computers';
@@ -44,9 +45,7 @@ export function SessionOptions({ device, session, space, offline, dismiss, open,
     }
   }
 
-  return <Modal transparent visible animationType="fade" onRequestClose={cancel}>
-    <View style={styles.overlay}>
-      <Pressable accessibilityLabel="Dismiss options" style={StyleSheet.absoluteFill} onPress={cancel} />
+  return <Sheet title={confirm ? 'Close session?' : 'Session options'} dismiss={cancel} busy={closing}>
       <View style={styles.sheet}>
         <View style={s.between}>
           <Text style={[s.label, confirm && styles.danger]}>{confirm ? 'CLOSE SESSION?' : 'SESSION OPTIONS'}</Text>
@@ -75,13 +74,11 @@ export function SessionOptions({ device, session, space, offline, dismiss, open,
           <Text style={s.body}>Cancel</Text>
         </Pressable>
       </View>
-    </View>
-  </Modal>;
+  </Sheet>;
 }
 
 const styles = StyleSheet.create({
-  overlay: { flex: 1, justifyContent: 'flex-end', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.64)' },
-  sheet: { width: '100%', maxWidth: 610, padding: 20, borderTopLeftRadius: 28, borderTopRightRadius: 28, gap: 10, backgroundColor: color.panel },
+  sheet: { paddingHorizontal: 20, gap: 10 },
   warning: { ...s.body, paddingVertical: 8 },
   action: { backgroundColor: color.raised, borderRadius: 16, minHeight: 54, paddingHorizontal: 16 },
   danger: { color: color.red },

@@ -64,7 +64,7 @@ export function Action({ label, icon, onPress, disabled, busy, compact }: Action
 
 export const s = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
-  copy: { alignItems: 'flex-end', justifyContent: 'center', minWidth: 28, minHeight: 24, marginLeft: 'auto' },
+  copy: { alignItems: 'center', justifyContent: 'center', minWidth: 44, minHeight: 44, marginLeft: 'auto', marginVertical: -10, marginRight: -10 },
   frame: { flex: 1, width: '100%', maxWidth: 610, alignSelf: 'center', paddingHorizontal: 20 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },

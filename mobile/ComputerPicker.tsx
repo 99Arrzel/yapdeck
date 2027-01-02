@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native-web';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native-web';
+import { Sheet } from './Sheet';
 import { Plus } from 'lucide-react';
 import type { Library } from './computers';
 import { Action, color, s } from './ui';
@@ -72,12 +73,10 @@ export function Computers({ library, dismiss, add, select, rename, remove }: Pro
     if (!ok && !forget) setUnlinkFailed(true);
   }
 
-  return <Modal transparent visible animationType="fade" onRequestClose={close}>
-    <View style={[styles.overlay, { paddingTop: 12 }]}>
-      <Pressable accessible={false} focusable={false} style={StyleSheet.absoluteFill} onPress={close} disabled={busy} />
-      <View aria-labelledby="computer-picker-title" style={styles.sheet}>
+  return <Sheet title="Computers" dismiss={close} busy={busy}>
+      <View style={styles.sheet}>
         <View style={s.between}>
-          <Text nativeID="computer-picker-title" accessibilityRole="header" style={styles.heading}>Computers</Text>
+          <Text accessibilityRole="header" style={styles.heading}>Computers</Text>
           <Button label="Cancel" onPress={close} disabled={busy} />
         </View>
         <ScrollView keyboardShouldPersistTaps="handled" style={styles.scroll} contentContainerStyle={styles.content}>
@@ -90,6 +89,7 @@ export function Computers({ library, dismiss, add, select, rename, remove }: Pro
             {edit.kind === 'rename' ? <>
               <TextInput accessibilityLabel="Computer name" placeholder="Computer name" placeholderTextColor={color.muted}
                 value={edit.name} editable={!busy} maxLength={48} autoFocus returnKeyType="done" autoCapitalize="sentences"
+                autoComplete="off" autoCorrect={false} selectTextOnFocus
                 onChangeText={name => setEdit({ ...edit, name })} onSubmitEditing={() => void saveName()} style={styles.input} />
               <View style={styles.buttons}>
                 <Button label="Save name" tone="primary" disabled={busy || !edit.name.trim()} onPress={() => void saveName()} />
@@ -131,14 +131,11 @@ export function Computers({ library, dismiss, add, select, rename, remove }: Pro
         {!!error && <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={s.error}>{error}</Text>}
         {!target && <Action label="Add computer" icon={<Plus color={color.ink} size={20} />} onPress={add} disabled={busy} />}
       </View>
-    </View>
-  </Modal>;
+  </Sheet>;
 }
 
 const styles = StyleSheet.create({
-  overlay: { flex: 1, justifyContent: 'flex-end', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.64)' },
-  sheet: { width: '100%', maxWidth: 610, maxHeight: '100%', padding: 20, borderTopLeftRadius: 28,
-    borderTopRightRadius: 28, gap: 12, backgroundColor: color.panel },
+  sheet: { minHeight: 0, flexShrink: 1, paddingHorizontal: 20, gap: 12 },
   heading: { ...s.title, fontSize: 24 },
   scroll: { flexGrow: 0, flexShrink: 1 },
   content: { gap: 12 },

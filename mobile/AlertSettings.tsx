@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native-web';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native-web';
+import { Sheet, Toggle } from './Sheet';
 import { Check, Monitor, Smartphone } from 'lucide-react';
 import { alertEvents, type Activity, type AlertChannel, type AlertPreferences } from '../shared';
 import type { Computer } from './computers';
@@ -12,7 +13,6 @@ const labels: Record<Activity, string> = {
 };
 const channels = ['phone', 'desktop'] as const;
 const names = { phone: 'iPhone', desktop: 'PC' };
-const track = { true: color.lime, false: color.line };
 
 type Props = { device: Computer; state: Snapshot; offline: boolean; refresh: () => void; dismiss: () => void };
 
@@ -82,10 +82,8 @@ export function AlertSettings({ device, state, offline, refresh, dismiss }: Prop
     if (!waiting.current) dismiss();
   }
 
-  return <Modal transparent visible animationType="fade" onRequestClose={close}>
-    <View style={styles.overlay}>
-      <Pressable accessibilityLabel="Dismiss notifications" style={StyleSheet.absoluteFill} onPress={close} />
-      <View style={[styles.sheet, { paddingBottom: 16 }]}>
+  return <Sheet title="Notifications" dismiss={close} busy={!!busy}>
+      <View style={styles.sheet}>
         <View style={[s.between, styles.header]}>
           <Text accessibilityRole="header" style={styles.title}>Notifications</Text>
           <Pressable accessibilityRole="button" disabled={!!busy} style={styles.button} onPress={close}>
@@ -110,8 +108,8 @@ export function AlertSettings({ device, state, offline, refresh, dismiss }: Prop
                 return <View key={channel} style={styles.column}>
                   <Icon size={18} color={color.muted} />
                   <Text style={styles.device}>{names[channel]}</Text>
-                  <Switch accessibilityLabel={`${names[channel]} notifications`} disabled={disabled || !available[channel]}
-                    trackColor={track} value={available[channel] && settings[channel].enabled} onValueChange={() => toggle(channel)} />
+                  <Toggle label={`${names[channel]} notifications`} disabled={disabled || !available[channel]}
+                    checked={available[channel] && settings[channel].enabled} change={() => toggle(channel)} />
                 </View>;
               })}
             </View>
@@ -140,8 +138,8 @@ export function AlertSettings({ device, state, offline, refresh, dismiss }: Prop
               <Text style={styles.device}>Quiet iPhone at my PC</Text>
               <Text style={s.caption}>For alerts sent to both, use only your unlocked PC if you’ve used it in the last 2 minutes.</Text>
             </View>
-            <Switch accessibilityLabel="Quiet iPhone at my PC" disabled={disabled || !state.push} trackColor={track}
-              value={settings.quietAtDesk} onValueChange={quietAtDesk => save({ ...settings, quietAtDesk })} />
+            <Toggle label="Quiet iPhone at my PC" disabled={disabled || !state.push}
+              checked={settings.quietAtDesk} change={quietAtDesk => save({ ...settings, quietAtDesk })} />
           </View>}
           {!state.desktopAvailable && <Text style={s.muted}>PC alerts require a Linux desktop session with notify-send.</Text>}
           {state.push && <Pressable accessibilityRole="button" disabled={disabled} style={styles.button}
@@ -159,14 +157,12 @@ export function AlertSettings({ device, state, offline, refresh, dismiss }: Prop
           </Text>
         </View>}
       </View>
-    </View>
-  </Modal>;
+  </Sheet>;
 }
 
 const styles = StyleSheet.create({
-  overlay: { flex: 1, justifyContent: 'flex-end', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.64)' },
-  sheet: { width: '100%', maxWidth: 610, maxHeight: '94%', backgroundColor: color.panel, borderTopLeftRadius: 28, borderTopRightRadius: 28 },
-  header: { paddingTop: 12, paddingHorizontal: 20, paddingBottom: 4 },
+  sheet: { minHeight: 0, flexShrink: 1 },
+  header: { paddingHorizontal: 20, paddingBottom: 8 },
   title: { ...s.title, fontSize: 24 },
   content: { paddingHorizontal: 18, gap: 14 },
   group: { backgroundColor: color.raised, borderRadius: 18, paddingHorizontal: 12 },

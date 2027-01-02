@@ -4,47 +4,6 @@ const maxSide = 1920;
 const maxBytes = Math.floor(MAX_IMAGE_CHARS / MAX_IMAGES / 4) * 3;
 const mimeType = 'image/jpeg';
 
-export function pickImages(source: 'camera' | 'library', limit: number): Promise<File[]> {
-  return new Promise((resolve, reject) => {
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = 'image/*';
-    input.hidden = true;
-    if (source === 'camera') input.capture = 'environment';
-    else input.multiple = limit > 1;
-    input.addEventListener('change', () => {
-      const files = Array.from(input.files ?? []);
-      input.remove();
-      resolve(files);
-    }, { once: true });
-    input.addEventListener('cancel', () => {
-      input.remove();
-      resolve([]);
-    }, { once: true });
-    document.body.append(input);
-    try {
-      // Open in the initiating gesture, before any await.
-      if (typeof input.showPicker === 'function') input.showPicker();
-      else input.click();
-    } catch {
-      input.remove();
-      reject(new Error(source === 'camera' ? 'Could not open the camera.' : 'Could not open the photo library.'));
-    }
-  });
-}
-
-export async function pasteImage(): Promise<Blob[]> {
-  try {
-    for (const item of await navigator.clipboard.read()) {
-      const type = item.types.find(type => type.startsWith('image/'));
-      if (type) return [await item.getType(type)];
-    }
-  } catch {
-    throw new Error('Could not read the clipboard. Try pasting into the message field or choosing a photo.');
-  }
-  throw new Error('No image was pasted. Copy an image or choose one from your library.');
-}
-
 function base64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

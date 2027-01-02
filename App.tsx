@@ -66,11 +66,13 @@ function Connect({ connected, cancel }: {
           </Text>
         </View>
         <TextInput accessibilityLabel="Computer name" placeholder="Computer name (optional)" placeholderTextColor={color.muted}
+          autoComplete="off" autoCorrect={false} returnKeyType="done"
           style={[s.card, s.body, connectStyles.form]} maxLength={48} value={name} editable={!busy} onChangeText={setName} />
         {paste && <Text style={s.note}>Run <Text style={connectStyles.command}>bun run pair --text</Text> to copy a private code instead of scanning.</Text>}
         {paste && <TextInput accessibilityLabel="Pairing code" placeholder="Paste pairing code"
           placeholderTextColor={color.muted} style={[s.card, s.body, connectStyles.form]} secureTextEntry autoCapitalize="none"
-          autoCorrect={false} autoComplete="off" value={code} editable={!busy} onChangeText={setCode} />}
+          autoCorrect={false} autoComplete="off" value={code} editable={!busy} onChangeText={setCode}
+          returnKeyType="go" onSubmitEditing={() => { if (code.trim()) void redeem(code); }} />}
         {!cancel && <BrowserInstall />}
       </>}
     </ScrollView>
@@ -160,6 +162,10 @@ export default function App() {
   useEffect(() => {
     if (showPhoneInstall) return;
     void loadLibrary().then(setLibrary).catch(e => setError(e.message));
+    if (history.state?.resume) {
+      setRequest(history.state.resume);
+      history.replaceState(null, '');
+    }
     return listenForAlerts(setLink);
   }, []);
 

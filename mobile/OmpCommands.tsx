@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator, FlatList, Keyboard, Modal, Pressable,
-  ScrollView, SectionList, StyleSheet, Text, TextInput, useWindowDimensions, View,
+  ActivityIndicator, FlatList, Keyboard, Pressable,
+  ScrollView, SectionList, StyleSheet, Text, TextInput, View,
 } from 'react-native-web';
+import { Sheet } from './Sheet';
 import { Check, ChevronLeft, ChevronRight, Cpu, Plus, RotateCw, Search, X } from 'lucide-react';
 import { acceptsArguments, type CommandCatalog, type CommandResult, type ModelChoice, type Pairing, type SlashCommand, type Thread } from '../shared';
 import { loadCommands, post } from './api';
@@ -99,13 +100,13 @@ function effortLabel(effort: string) {
 function SearchField({ label, id, value, change }: {
   label: string; id: string; value: string; change: (value: string) => void;
 }) {
-  return <View style={[s.row, styles.search]}>
+  return <div className="search-field" data-base-ui-swipe-ignore>
     <Search size={18} color={color.muted} />
     <TextInput accessibilityLabel={label} testID={id} placeholder={label} placeholderTextColor={color.muted}
-      style={styles.searchInput} value={value} onChangeText={change} autoCapitalize="none" autoCorrect={false} returnKeyType="search" />
+      style={styles.searchInput} value={value} onChangeText={change} autoCapitalize="none" autoComplete="off" autoCorrect={false} returnKeyType="search" />
     {value ? <Pressable accessibilityRole="button" accessibilityLabel={`Clear ${label.toLowerCase()}`} style={styles.searchClear}
       onPress={() => change('')}><X size={17} color={color.muted} /></Pressable> : null}
-  </View>;
+  </div>;
 }
 
 function Chip({ label, selected, disabled, id, press }: {
@@ -124,7 +125,6 @@ export function OmpCommands(props: Props) {
 }
 
 function CommandSheet({ device, thread, offline, initial, dismiss, sent }: Props) {
-  const { height } = useWindowDimensions();
   const [pages, setPages] = useState<Page[]>(() => {
     const root: Page[] = [{ kind: 'home' }];
     if (!initial) return root;
@@ -401,7 +401,7 @@ function CommandSheet({ device, thread, offline, initial, dismiss, sent }: Props
           <Text style={s.label}>ARGUMENTS</Text>
           <TextInput accessibilityLabel="Command arguments" testID="omp-command-args" style={styles.args}
             value={args} onChangeText={setArgs} placeholder="Optional arguments" placeholderTextColor={color.muted}
-            autoCapitalize="none" autoCorrect={false} />
+            autoCapitalize="none" autoComplete="off" autoCorrect={false} returnKeyType="done" />
           {!!command.hint && <Text style={s.caption}>{command.hint}</Text>}
           {invalidArgs && <Text style={styles.error}>Arguments must be on one line without control characters.</Text>}
         </View>
@@ -443,12 +443,8 @@ function CommandSheet({ device, thread, offline, initial, dismiss, sent }: Props
   }
 
   const sheetHeight = page.kind === 'effort' ? 330 : page.kind === 'review' ? 430 : page.kind === 'home' ? 620 : 720;
-  return <Modal transparent visible animationType="fade" onRequestClose={cancel}>
-    <View style={styles.overlay}>
-      <Pressable accessible={false} style={StyleSheet.absoluteFill} onPress={cancel} disabled={sending} />
-      <View testID="omp-controls"
-        style={[styles.sheet, { height: Math.min(height * 0.9, sheetHeight), paddingBottom: 16 }]}>
-        <View style={styles.handle} />
+  return <Sheet title="Oh My Pi" dismiss={cancel} busy={sending}>
+      <View testID="omp-controls" style={[styles.sheet, { height: sheetHeight }]}>
         <View style={s.row}>
           {pages.length > 1 && <Pressable accessibilityRole="button" accessibilityLabel="Back" testID="omp-command-back"
             style={s.iconButton} disabled={sending} onPress={back}><ChevronLeft size={24} color={color.white} /></Pressable>}
@@ -462,16 +458,12 @@ function CommandSheet({ device, thread, offline, initial, dismiss, sent }: Props
         {!!unavailable && <Text accessibilityLiveRegion="polite" style={[styles.status, offline && styles.error]}>{unavailable}</Text>}
         {content()}
       </View>
-    </View>
-  </Modal>;
+  </Sheet>;
 }
 
 const mono = 'monospace';
 const styles = StyleSheet.create({
-  overlay: { flex: 1, justifyContent: 'flex-end', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.64)' },
-  sheet: { width: '100%', maxWidth: 610, flexShrink: 1, paddingHorizontal: 18, paddingTop: 8, gap: 10,
-    backgroundColor: color.panel, borderTopLeftRadius: 28, borderTopRightRadius: 28 },
-  handle: { alignSelf: 'center', width: 32, height: 4, backgroundColor: color.line, borderRadius: 2 },
+  sheet: { minHeight: 0, flexShrink: 1, paddingHorizontal: 18, gap: 10 },
   heading: { ...s.title, fontSize: 22 },
   grow: { flex: 1, minWidth: 0 },
   scroll: { flex: 1 },
@@ -493,9 +485,8 @@ const styles = StyleSheet.create({
   commandTitle: { color: color.white, fontFamily: mono, fontSize: 15, fontWeight: '600', lineHeight: 21 },
   listHeading: { ...s.label, marginTop: 10, marginBottom: 7, textTransform: 'uppercase' },
   listRow: { borderRadius: 13, minHeight: 55, marginBottom: 5, paddingVertical: 9, paddingHorizontal: 12, backgroundColor: color.raised },
-  search: { minHeight: 46, paddingHorizontal: 12, borderRadius: 14, backgroundColor: color.raised, gap: 8 },
   searchInput: { flex: 1, minWidth: 0, minHeight: 44, color: color.white, fontSize: 16 },
-  searchClear: { minHeight: 44, minWidth: 36, alignItems: 'center', justifyContent: 'center' },
+  searchClear: { minHeight: 44, minWidth: 44, marginRight: -8, alignItems: 'center', justifyContent: 'center' },
   args: { minHeight: 48, backgroundColor: color.raised, borderRadius: 14, color: color.white, paddingHorizontal: 12, fontSize: 16 },
   preview: { color: color.lime, backgroundColor: color.bg, padding: 14, borderRadius: 14, fontFamily: mono, fontSize: 15, lineHeight: 22 },
   status: { ...s.caption, paddingHorizontal: 12, paddingVertical: 8, backgroundColor: color.raised, borderRadius: 12 },

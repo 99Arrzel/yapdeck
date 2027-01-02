@@ -64,7 +64,7 @@ export function ContextMeter({ context, compactions, subagents }: Pick<Thread, '
 }
 
 const styles = StyleSheet.create({
-  meter: { paddingHorizontal: 3, paddingVertical: 5, gap: 6, minHeight: 38 },
+  meter: { paddingHorizontal: 3, paddingVertical: 5, gap: 6, minHeight: 44, marginVertical: -3, justifyContent: 'center' },
   labels: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', columnGap: 6 },
   percent: { fontWeight: '700' },
   value: { color: color.white, fontVariant: ['tabular-nums'] },

@@ -1,12 +1,13 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
-import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native-web';
-import { Camera, Check, ClipboardPaste, Images, Mic, Paperclip, Send, Square, Terminal, Volume2, VolumeX, X } from 'lucide-react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type ComponentRef, type ReactNode } from 'react';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native-web';
+import { Camera, Check, Mic, Paperclip, Send, Square, Terminal, Volume2, VolumeX, X } from 'lucide-react';
 import { spokenText } from './reply';
 import { CommandPreview, type Invocation } from './CommandPreview';
 import { ContextMeter } from './ContextMeter';
 import { MAX_IMAGES, type Pairing, type Prompt, type Thread, type Upload } from '../shared';
 import { post } from './api';
-import { pasteImage, pickImages, prepareImages } from './composerImages';
+import { prepareImages } from './composerImages';
+import { ImageModal } from './MessageBody';
 import { useRecorder } from './useRecorder';
 import { Signal, color, s } from './ui';
 
@@ -17,14 +18,12 @@ type Props = {
 };
 
 const emptyImages: Upload[] = [];
-const inputMin = 44;
-const inputMax = 112;
 
-function Button({ label, onPress, children, disabled, filled, expanded }: {
-  label: string; onPress: () => void; children: ReactNode; disabled?: boolean; filled?: boolean; expanded?: boolean;
+function Button({ label, onPress, children, disabled, filled }: {
+  label: string; onPress: () => void; children: ReactNode; disabled?: boolean; filled?: boolean;
 }) {
   return <Pressable accessibilityRole="button" accessibilityLabel={label}
-    accessibilityState={{ disabled, expanded }} disabled={disabled} onPress={onPress}
+    accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
     style={({ pressed }) => [styles.button, filled && styles.filled, disabled && s.disabled, pressed && s.pressed]}>
     {children}
   </Pressable>;
@@ -51,11 +50,13 @@ export function Voice({ device, thread, offline, blocked, refresh, lock, command
   const [pending, setPending] = useState('');
   const [error, setError] = useState('');
   const [reading, setReading] = useState(false);
-  const [attachments, setAttachments] = useState(false);
+  const [previewIndex, setPreviewIndex] = useState<number>();
+  const library = useRef<HTMLInputElement>(null);
+  const camera = useRef<HTMLInputElement>(null);
   const speech = useRef<SpeechSynthesisUtterance>(null);
   const currentDraft = useRef<Prompt | undefined>(undefined);
   const inFlight = useRef(false);
-  const input = useRef<ComponentRef<typeof TextInput>>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
   const reply = thread.messages.findLast(message => message.role === 'assistant')?.text ?? '';
   const path = `/sessions/${thread.id}`;
 
@@ -100,7 +101,7 @@ export function Voice({ device, thread, offline, blocked, refresh, lock, command
   const unavailable = offline || blocked;
   const busy = active || !!pending;
   const images = draft?.images ?? emptyImages;
-  const previews = useMemo(() => images.map(image => ({ uri: `data:${image.mimeType};base64,${image.data}` })), [images]);
+  const previews = useMemo(() => images.map(image => `data:${image.mimeType};base64,${image.data}`), [images]);
   const canSend = !!draft?.text.trim() || images.length > 0;
   const slash = !literal && !busy && !draft?.dictated && !images.length && draft?.text.match(/^\/[\w.:-]*(?: +[^\r\n]*)?$/)?.[0];
   const model = thread.model?.replace(/^[^/]+\//, '') || 'Model';
@@ -117,42 +118,37 @@ export function Voice({ device, thread, offline, blocked, refresh, lock, command
   }, []);
   useEffect(() => cancelSpeech, [cancelSpeech]);
 
-  const addImages = useCallback((load: (limit: number) => Promise<Blob[]>) => {
+  function addImages(sources: File[]) {
+    if (!sources.length || active || inFlight.current) return;
     const previous = currentDraft.current?.images ?? emptyImages;
     const limit = MAX_IMAGES - previous.length;
-    if (active || inFlight.current) return;
     if (limit <= 0) {
       setError(`You can attach up to ${MAX_IMAGES} images.`);
       return;
     }
-    setAttachments(false);
     void run('Adding images…', async () => {
-      const sources = await load(limit);
-      if (!sources.length) return;
       const added = await prepareImages(sources, limit);
       if (added.images.length) updateDraft({ images: [...previous, ...added.images] });
       if (added.failed) setError('Some images couldn’t be added. Try a JPEG, PNG, or a photo your device can open.');
       else if (added.overflow) setError(`Only ${MAX_IMAGES} images can be attached to one message.`);
     });
-  }, [active, run, updateDraft]);
+  }
 
-  useEffect(() => {
-    const field = input.current as unknown as HTMLTextAreaElement;
-    function onPaste(event: ClipboardEvent) {
-      const images = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith('image/'));
-      if (!images.length) return; // Let the textarea handle ordinary text paste.
-      event.preventDefault();
-      addImages(async () => images);
-    }
-    field.addEventListener('paste', onPaste);
-    return () => field.removeEventListener('paste', onPaste);
-  }, [addImages]);
+  // Don't lock the composer while a system picker is open. Cancelling on iOS
+  // doesn't always fire a change event; resetting also lets us pick the same file again.
+  function choose(event: ChangeEvent<HTMLInputElement>) {
+    const picker = event.currentTarget;
+    const files = Array.from(picker.files ?? []);
+    picker.value = '';
+    addImages(files);
+  }
 
   useLayoutEffect(() => {
-    if (active) return;
-    const field = input.current as unknown as HTMLTextAreaElement;
-    field.style.height = '0px';
-    field.style.height = `${Math.min(inputMax, Math.max(inputMin, field.scrollHeight))}px`;
+    if (active || CSS.supports('field-sizing', 'content')) return;
+    const field = input.current!;
+    field.style.height = 'auto';
+    field.style.height = `${field.scrollHeight}px`;
+    if (field.selectionEnd === field.value.length) field.scrollTop = field.scrollHeight;
   }, [active, draft?.text]);
 
   function deliver(action: 'ask' | 'stop') {
@@ -160,7 +156,6 @@ export function Voice({ device, thread, offline, blocked, refresh, lock, command
     const prompt = action === 'ask' ? currentDraft.current : undefined;
     const hasText = !!prompt?.text.trim();
     if (action === 'ask' && !hasText && !prompt?.images?.length) return;
-    setAttachments(false);
     void run(prompt ? 'Sending…' : 'Stopping…', async () => {
       try {
         if (!prompt) {
@@ -284,58 +279,62 @@ export function Voice({ device, thread, offline, blocked, refresh, lock, command
         </Pressable>
       </View>
       {draft && <Pressable accessibilityRole="button" accessibilityLabel="Clear draft" disabled={busy}
-        onPress={() => { if (!inFlight.current) { updateDraft(null); setError(''); setAttachments(false); } }}
+        onPress={() => { if (!inFlight.current) { updateDraft(null); setError(''); } }}
         style={({ pressed }) => [styles.tool, busy && s.disabled, pressed && s.pressed]}>
         <X size={16} color={color.muted} />
       </Pressable>}
     </View>}
     {!active && !!images.length && <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false}
       style={styles.previews} contentContainerStyle={styles.previewContent}>
-      {previews.map((preview, index) => <View key={index} style={styles.thumbnail}>
-        <Image source={preview} accessibilityLabel={`Attached image ${index + 1}`} resizeMode="cover" style={styles.photo} />
+      {previews.map((uri, index) => <View key={index} style={styles.thumbnail}>
+        <Pressable accessibilityRole="button" accessibilityLabel={`Preview image ${index + 1}`} disabled={busy}
+          onPress={() => setPreviewIndex(index)}>
+          <img src={uri} alt={`Attached image ${index + 1}`} draggable={false}
+            style={{ width: 74, height: 74, objectFit: 'cover', borderRadius: 13 }} />
+        </Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel={`Remove image ${index + 1}`} disabled={busy}
           onPress={() => {
             if (!inFlight.current) updateDraft({ images: images.filter((_, i) => i !== index) });
             setError('');
           }} style={({ pressed }) => [styles.remove, busy && s.disabled, pressed && s.pressed]}>
-          <X color={color.white} size={15} />
+          <View style={styles.removeBadge}><X color={color.white} size={16} /></View>
         </Pressable>
       </View>)}
     </ScrollView>}
-    {attachments && <View style={styles.attachmentMenu}>
-      <Pressable accessibilityRole="button" accessibilityLabel="Photo library" onPress={() => addImages(limit => pickImages('library', limit))}
-        style={({ pressed }) => [styles.tool, styles.attachment, pressed && s.pressed]}>
-        <Images size={19} color={color.lime} /><Text style={s.body}>Photo library</Text>
-      </Pressable>
-      <Pressable accessibilityRole="button" accessibilityLabel="Paste image" onPress={() => addImages(pasteImage)}
-        style={({ pressed }) => [styles.tool, styles.attachment, pressed && s.pressed]}>
-        <ClipboardPaste size={19} color={color.lime} /><Text style={s.body}>Paste image</Text>
-      </Pressable>
-    </View>}
-    {!!slash && !attachments && <CommandPreview device={device} session={thread.id} text={slash}
+    {previewIndex !== undefined && <ImageModal uri={previews[previewIndex]} label={`Attached image ${previewIndex + 1}`}
+      close={() => setPreviewIndex(undefined)} />}
+    {!!slash && <CommandPreview device={device} session={thread.id} text={slash}
       select={preview} literal={() => setLiteral(true)} />}
     {!active && <ContextMeter context={thread.context} compactions={thread.compactions} subagents={thread.subagents} />}
     <View style={[styles.compose, active && styles.hidden]}>
-      <View style={styles.bubble}>
-        <Button label="Add photos" expanded={attachments} disabled={!canAttach} onPress={() => setAttachments(open => !open)}>
-          {attachments ? <X size={21} color={color.lime} /> : <Paperclip size={21} color={color.muted} />}
+      <input hidden ref={library} type="file" accept="image/*" multiple={images.length < MAX_IMAGES - 1} onChange={choose} />
+      <input hidden ref={camera} type="file" accept="image/*" capture="environment" onChange={choose} />
+      <div className="message-field">
+        <Button label="Add photos" disabled={!canAttach} onPress={() => library.current?.click()}>
+          <Paperclip size={21} color={color.muted} />
         </Button>
-        <TextInput ref={input} multiline placeholder="Message" accessibilityLabel="Message"
-          placeholderTextColor={color.muted} selectionColor={color.lime} editable={!busy} value={draft?.text ?? ''}
-          style={styles.input}
-          onChangeText={text => {
-            if (inFlight.current || active) return;
-            updateDraft({ text });
-            setError('');
-          }} />
-        <Button label="Take photo" disabled={!canAttach} onPress={() => addImages(limit => pickImages('camera', limit))}>
+        <label className="message-entry">
+          <textarea ref={input} rows={1} placeholder="Message" aria-label="Message" autoComplete="off" autoCapitalize="sentences"
+            readOnly={busy} value={draft?.text ?? ''}
+            onPaste={event => {
+              const files = Array.from(event.clipboardData.files).filter(file => file.type.startsWith('image/'));
+              if (!files.length) return;
+              event.preventDefault();
+              addImages(files);
+            }}
+            onChange={event => {
+              if (inFlight.current || active) return;
+              updateDraft({ text: event.target.value });
+              setError('');
+            }} />
+        </label>
+        <Button label="Take photo" disabled={!canAttach} onPress={() => camera.current?.click()}>
           <Camera size={21} color={color.muted} />
         </Button>
-      </View>
+      </div>
       <Button label="Record voice" disabled={unavailable || busy} filled={!canSend} onPress={() => {
         if (unavailable || busy || inFlight.current) return;
         lock(true);
-        setAttachments(false);
         setError('');
         input.current?.blur();
         stopReading();
@@ -355,17 +354,13 @@ export function Voice({ device, thread, offline, blocked, refresh, lock, command
 const styles = StyleSheet.create({
   footer: { gap: 7 },
   compose: { flexDirection: 'row', alignItems: 'flex-end', gap: 6 },
-  bubble: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'flex-end', borderRadius: 24,
-    borderWidth: 1, borderColor: color.line, backgroundColor: color.panel },
-  input: { flex: 1, minWidth: 0, minHeight: inputMin, maxHeight: inputMax, color: color.white,
-    fontSize: 16, lineHeight: 21, paddingVertical: 11, paddingHorizontal: 0, textAlignVertical: 'top' },
   button: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: color.panel },
   filled: { backgroundColor: color.lime },
   ink: { color: color.ink },
   danger: { color: color.red },
   tools: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  tool: { minHeight: 38, flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 5,
-    borderRadius: 19, paddingHorizontal: 10, backgroundColor: color.panel },
+  tool: { minHeight: 44, minWidth: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5,
+    borderRadius: 22, paddingHorizontal: 10, backgroundColor: color.panel },
   pills: { marginLeft: 'auto', minWidth: 0, flexShrink: 1, flexDirection: 'row', gap: 6 },
   model: { minWidth: 0, flexShrink: 1 },
   modelText: { color: color.white, flexShrink: 1 },
@@ -379,10 +374,9 @@ const styles = StyleSheet.create({
   recordingActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 6 },
   previews: { flexGrow: 0, borderRadius: 16, backgroundColor: color.panel },
   previewContent: { gap: 8, padding: 8 },
-  thumbnail: { width: 62, height: 62 },
-  photo: { width: '100%', height: '100%', borderRadius: 10, backgroundColor: color.raised },
-  remove: { position: 'absolute', top: 2, right: 2, width: 30, height: 30, borderRadius: 15,
-    alignItems: 'center', justifyContent: 'center', backgroundColor: '#101215d9' },
-  attachmentMenu: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
-  attachment: { minHeight: 44, borderRadius: 22, gap: 8, paddingHorizontal: 12 },
+  thumbnail: { width: 74, height: 74 },
+  remove: { position: 'absolute', top: -8, right: -8, width: 44, height: 44, borderRadius: 22,
+    alignItems: 'center', justifyContent: 'center' },
+  removeBadge: { width: 27, height: 27, borderRadius: 14, backgroundColor: '#101215df', borderWidth: 1,
+    borderColor: '#ffffff40', alignItems: 'center', justifyContent: 'center' },
 });

@@ -181,7 +181,7 @@ export function Deck({ device, keyboardOpen, computers, requested, handled, sele
       select({ id: requested.id, fresh: false });
       setScreen({ kind: 'session' });
       setNotice('');
-    } else setNotice('The session for this alert has closed.');
+    } else setNotice('That session has closed.');
     handled();
   }, [state, offline, locked, options, commands, output, settings, alertsOpen, requested, device.origin, screen.kind, handled, selectComputer]);
 
@@ -247,7 +247,12 @@ export function Deck({ device, keyboardOpen, computers, requested, handled, sele
         </Pressable>}
       </View>}
     </View>
-    {settings && <DisplaySettings origin={device.origin} display={display} change={setDisplay} dismiss={() => setSettings(false)} />}
+    {settings && <DisplaySettings origin={device.origin} display={display} change={setDisplay} dismiss={() => setSettings(false)}
+      blocked={locked || screen.kind === 'new'} reload={() => {
+        if (composing.current) return;
+        if (inSession && selected) history.replaceState({ resume: { origin: device.origin, id: selected } }, '');
+        location.reload();
+      }} />}
     {alertsOpen && state && <AlertSettings device={device} state={state} offline={!!offline} refresh={refresh} dismiss={() => setAlertsOpen(false)} />}
     {commands && thread && <OmpCommands device={device} thread={thread} offline={unavailable} initial={commands.initial}
       dismiss={() => setCommands(undefined)} sent={(name, result) => {

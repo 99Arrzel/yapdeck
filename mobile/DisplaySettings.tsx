@@ -1,5 +1,7 @@
 import { useState } from 'react';
-import { Modal, Pressable, StyleSheet, Switch, Text, View } from 'react-native-web';
+import { Pressable, StyleSheet, Text, View } from 'react-native-web';
+import { AppUpdate } from './AppUpdate';
+import { Sheet, Toggle } from './Sheet';
 import { Check, MessageCircle, SquareTerminal, WrapText } from 'lucide-react';
 import { color, s } from './ui';
 
@@ -11,9 +13,12 @@ export function loadDisplay(origin: string): Display {
   return current ? JSON.parse(current) : { live: false, wrap: true };
 }
 
-type Props = { origin: string; display: Display; change: (next: Display) => void; dismiss: () => void };
+type Props = {
+  origin: string; display: Display; change: (next: Display) => void; dismiss: () => void;
+  blocked: boolean; reload: () => void;
+};
 
-export function DisplaySettings({ origin, display, change, dismiss }: Props) {
+export function DisplaySettings({ origin, display, change, dismiss, blocked, reload }: Props) {
   const key = displayKey(origin);
   const [error, setError] = useState(false);
 
@@ -28,10 +33,8 @@ export function DisplaySettings({ origin, display, change, dismiss }: Props) {
     change(next);
   }
 
-  return <Modal transparent visible animationType="fade" onRequestClose={dismiss}>
-    <View style={styles.overlay}>
-      <Pressable accessibilityLabel="Dismiss settings" style={StyleSheet.absoluteFill} onPress={dismiss} />
-      <View style={[styles.sheet, { paddingBottom: 24 }]}>
+  return <Sheet title="Settings" dismiss={dismiss}>
+      <View style={styles.sheet}>
         <View style={s.between}>
           <Text accessibilityRole="header" style={styles.heading}>Settings</Text>
           <Pressable accessibilityRole="button" style={styles.done} onPress={dismiss}>
@@ -59,19 +62,17 @@ export function DisplaySettings({ origin, display, change, dismiss }: Props) {
         {display.live && <View style={[styles.group, styles.option]}>
           <WrapText size={20} color={color.muted} />
           <Text style={[s.body, styles.details]}>Wrap long lines</Text>
-          <Switch accessibilityLabel="Wrap long lines" value={display.wrap} onValueChange={wrap => update({ ...display, wrap })}
-            trackColor={{ true: color.lime, false: color.line }} />
+          <Toggle label="Wrap long lines" checked={display.wrap} change={wrap => update({ ...display, wrap })} />
         </View>}
         <Text style={s.muted}>Applies to this computer only. Sessions without terminal access use compact chat.</Text>
         {error && <Text style={s.error}>Couldn’t save this preference. It will reset when the app closes.</Text>}
+        <AppUpdate blocked={blocked} reload={reload} />
       </View>
-    </View>
-  </Modal>;
+  </Sheet>;
 }
 
 const styles = StyleSheet.create({
-  overlay: { flex: 1, justifyContent: 'flex-end', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.64)' },
-  sheet: { width: '100%', maxWidth: 610, padding: 20, backgroundColor: color.panel, borderTopLeftRadius: 28, borderTopRightRadius: 28, gap: 14 },
+  sheet: { paddingHorizontal: 20, gap: 14 },
   heading: { ...s.title, fontSize: 24 },
   done: { minHeight: 44, paddingHorizontal: 6, justifyContent: 'center' },
   link: { color: color.lime, fontSize: 16, fontWeight: '600' },

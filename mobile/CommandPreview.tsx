@@ -51,8 +51,8 @@ export function CommandPreview({ device, session, text, select, literal }: {
 
 const styles = StyleSheet.create({
   preview: { backgroundColor: color.panel, borderColor: color.line, borderWidth: 1, borderRadius: 18, overflow: 'hidden' },
-  title: { flexDirection: 'row', gap: 7, alignItems: 'center', minHeight: 38, paddingHorizontal: 14 },
-  literal: { minHeight: 38, justifyContent: 'center', paddingHorizontal: 14 },
+  title: { flexDirection: 'row', gap: 7, alignItems: 'center', minHeight: 44, paddingHorizontal: 14 },
+  literal: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 14 },
   results: { flexGrow: 0, maxHeight: 194 },
   empty: { ...s.muted, padding: 12 },
   item: { borderTopWidth: StyleSheet.hairlineWidth, borderColor: color.line, paddingHorizontal: 14, paddingVertical: 9 },

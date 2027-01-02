@@ -84,7 +84,7 @@ function ImagePreview({ uri, alt }: { uri: string; alt: string }) {
   </div>;
 }
 
-function ImageModal({ uri, label, close }: { uri: string; label: string; close: () => void }) {
+export function ImageModal({ uri, label, close }: { uri: string; label: string; close: () => void }) {
   const [zoomed, setZoomed] = useState(false);
   const viewport = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -101,7 +101,7 @@ function ImageModal({ uri, label, close }: { uri: string; label: string; close: 
         <img src={uri} alt={label} referrerPolicy="no-referrer" draggable={false}
           style={{ display: 'block', width: size, height: size, objectFit: 'contain' }} />
       </div>
-      <div style={{ display: 'flex', gap: 10, position: 'absolute', top: 'calc(12px + env(safe-area-inset-top))', right: 16 }}>
+      <div style={{ display: 'flex', gap: 10, position: 'absolute', top: 'calc(12px + env(safe-area-inset-top))', right: 'calc(16px + env(safe-area-inset-right))' }}>
         <Pressable accessibilityRole="button" accessibilityLabel={zoomed ? 'Zoom out' : 'Zoom in'}
           style={s.iconButton} onPress={() => setZoomed(value => !value)}>
           {zoomed ? <ZoomOut color={color.white} /> : <ZoomIn color={color.white} />}

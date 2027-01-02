@@ -64,7 +64,7 @@ Scan the code in the **new** app. This replaces the old client’s access but re
   <img src="assets/screenshots/notifications.png" width="31%" alt="Choose which events reach this iPhone or PC">
 </p>
 
-- **Steer a session.** Type, paste, dictate, or attach up to four images from the camera, photo library, or clipboard. Follow-ups appear in chat even when OMP is busy. **Stop agent** interrupts the current turn. Closing a session from its **…** menu closes the actual session on the computer.
+- **Steer a session.** Type, paste, or dictate. Tap the paperclip to open the system photo picker directly, tap the camera to take a photo, or paste a screenshot into the message field. Tap any of the four attachment previews to inspect it before sending. Follow-ups appear in chat even when OMP is busy. **Stop agent** interrupts the current turn. Closing a session from its **…** menu closes the actual session on the computer.
 - **Read replies.** Chat renders Markdown, code, images, Mermaid diagrams and tables. Comparable numeric columns have a chart view. Use **Read aloud** or **Settings → Live output** to follow the terminal.
 - **Control OMP.** Tap the model or effort pill, or type `/` to preview commands such as `/context`, `/new` and `/restart`. Expand the context meter for usage, compaction and subagent details when reported by OMP.
 
@@ -118,7 +118,9 @@ bun test workstation
 bun run build:web
 ```
 
-Rebuild after UI changes. Close and reopen the web app online to pick up a release. To update the installed service after pulling changes, run `bun install --frozen-lockfile` then `bun run autostart`. Use `systemctl --user status yapdeck-bridge` and `journalctl --user -u yapdeck-bridge -n 50` for startup issues. For connection problems, check `tailscale serve status`, the HTTPS origin and whether both devices are on the same private network. If only voice fails, check microphone permission, the speech server and WebSocket forwarding.
+Rebuild after UI changes. Open **Settings** in YapDeck to see the installed build and check for updates. Tap **Update now** when available. Finish recording or send or clear a draft first. You don’t need to reinstall or pair again.
+
+To update the installed service after pulling changes, run `bun install --frozen-lockfile` then `bun run autostart`. Use `systemctl --user status yapdeck-bridge` and `journalctl --user -u yapdeck-bridge -n 50` for startup issues. For connection problems, check `tailscale serve status`, the HTTPS origin and whether both devices are on the same private network. If only voice fails, check microphone permission, the speech server and WebSocket forwarding.
 
 ## License
 
