@@ -1,5 +1,5 @@
 import { type ComponentRef, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Keyboard, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native-web';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native-web';
 import { Bell, BellRing, Check, ChevronDown, ChevronLeft, Clock3, Ellipsis, Monitor, Radio, Settings, X } from 'lucide-react';
 import { OMP_SPACE, type Pairing, type Prompt, type Session, type Space, type Thread } from '../shared';
 import { post } from './api';
@@ -19,6 +19,11 @@ import { SessionOptions } from './SessionOptions';
 import { useSessions } from './useSessions';
 import { Voice } from './Voice';
 import { Brand, color, CopyButton, s } from './ui';
+
+function dismissKeyboard() {
+  const field = document.activeElement;
+  if (field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement) field.blur();
+}
 
 const noSpaces: Space[] = [];
 const noSessions: Session[] = [];
@@ -212,7 +217,7 @@ export function Deck({ device, keyboardOpen, computers, requested, handled, sele
   }
 
   function browse() {
-    if (compact) Keyboard.dismiss();
+    if (compact) dismissKeyboard();
     if (composing.current) {
       setNotice('Send or clear your draft before switching sessions.');
       return;
@@ -231,7 +236,7 @@ export function Deck({ device, keyboardOpen, computers, requested, handled, sele
         </Pressable>}
         <Brand iconOnly={inSession && !compact && (width < 370 || fontScale > 1.1)} />
       </View>
-      {compact ? <Pressable accessibilityRole="button" accessibilityLabel="Dismiss keyboard" onPress={Keyboard.dismiss}
+      {compact ? <Pressable accessibilityRole="button" accessibilityLabel="Dismiss keyboard" onPress={dismissKeyboard}
         style={styles.textButton}><Text style={styles.link}>Done</Text></Pressable> : <View style={s.row}>
         <Pressable accessibilityRole="button" accessibilityLabel="Settings" style={s.iconButton} onPress={() => setSettings(true)}>
           <Settings color={color.white} size={21} />
@@ -311,7 +316,7 @@ export function Deck({ device, keyboardOpen, computers, requested, handled, sele
         {blocked && thread.managed && <Pressable accessibilityRole="button" style={styles.textButton}
           disabled={unavailable} onPress={() => setOutput({})}><Text style={styles.link}>Respond to OMP</Text></Pressable>}
         <Voice key={`voice-${thread.id}`} device={device} thread={thread} offline={unavailable} blocked={blocked} refresh={refresh} lock={lock} send={send}
-          commands={(initial, complete) => { Keyboard.dismiss(); setCommands({ initial, complete }); }} />
+          commands={(initial, complete) => { dismissKeyboard(); setCommands({ initial, complete }); }} />
       </> : <View style={s.center}>
         {!offline && !launchDelayed && (openingNew || !!summary) && <ActivityIndicator color={color.lime} />}
         <Text accessibilityRole="header" style={s.title}>{offline ? 'Workstation offline' :

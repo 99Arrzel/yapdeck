@@ -51,8 +51,9 @@ export function Voice({ device, thread, offline, blocked, refresh, lock, command
   const [error, setError] = useState('');
   const [reading, setReading] = useState(false);
   const [previewIndex, setPreviewIndex] = useState<number>();
+  const row = useRef<HTMLDivElement>(null);
   const library = useRef<HTMLInputElement>(null);
-  const camera = useRef<HTMLInputElement>(null);
+  const [pickerAnchor, setPickerAnchor] = useState<{ left: number; top: number; width: number; marginBottom: string }>();
   const speech = useRef<SpeechSynthesisUtterance>(null);
   const currentDraft = useRef<Prompt | undefined>(undefined);
   const inFlight = useRef(false);
@@ -134,9 +135,35 @@ export function Voice({ device, thread, offline, blocked, refresh, lock, command
     });
   }
 
-  // Don't lock the composer while a system picker is open. Cancelling on iOS
-  // doesn't always fire a change event; resetting also lets us pick the same file again.
+  // Some iPhones dismiss the keyboard *after* positioning the native menu
+  // at the tap. Keep the row at that point if the chat expands underneath it.
+  function anchorPicker() {
+    if (!document.documentElement.hasAttribute('data-keyboard')) return;
+    const { left, top, width } = row.current!.getBoundingClientRect();
+    const chat = document.getElementById('root')!.getBoundingClientRect();
+    setPickerAnchor({
+      left, top: top - chat.top, width,
+      // Some keyboards report several intermediate heights before closing.
+      marginBottom: `max(0px, var(--keyboard-height-available, 0px) - ${chat.height}px)`,
+    });
+  }
+
+  useLayoutEffect(() => {
+    if (!pickerAnchor) return;
+    const controller = new AbortController();
+    const options = { signal: controller.signal, capture: true };
+    const release = () => setPickerAnchor(undefined);
+    library.current!.addEventListener('cancel', release, options);
+    // Older pickers can return without a cancel event. Never block the next interaction.
+    window.addEventListener('pointerdown', release, options);
+    window.addEventListener('keydown', release, options);
+    window.addEventListener('pagehide', release, options);
+    screen.orientation?.addEventListener('change', release, options);
+    return () => controller.abort();
+  }, [pickerAnchor]);
+
   function choose(event: ChangeEvent<HTMLInputElement>) {
+    setPickerAnchor(undefined);
     const picker = event.currentTarget;
     const files = Array.from(picker.files ?? []);
     picker.value = '';
@@ -306,13 +333,14 @@ export function Voice({ device, thread, offline, blocked, refresh, lock, command
     {!!slash && <CommandPreview device={device} session={thread.id} text={slash}
       select={preview} literal={() => setLiteral(true)} />}
     {!active && <ContextMeter context={thread.context} compactions={thread.compactions} subagents={thread.subagents} />}
-    <View style={[styles.compose, active && styles.hidden]}>
-      <input hidden ref={library} type="file" accept="image/*" multiple={images.length < MAX_IMAGES - 1} onChange={choose} />
-      <input hidden ref={camera} type="file" accept="image/*" capture="environment" onChange={choose} />
+    <div className={pickerAnchor ? 'compose-row picking' : 'compose-row'} style={pickerAnchor} hidden={active} ref={row}>
       <div className="message-field">
-        <Button label="Add photos" disabled={!canAttach} onPress={() => library.current?.click()}>
+        <span className="photo-picker">
           <Paperclip size={21} color={color.muted} />
-        </Button>
+          <input ref={library} type="file" accept="image/*" aria-label="Add photos" disabled={!canAttach}
+            multiple={images.length < MAX_IMAGES - 1} onChange={choose} onClick={anchorPicker}
+            onPointerDown={event => { if (document.activeElement === input.current) event.preventDefault(); }} />
+        </span>
         <label className="message-entry">
           <textarea ref={input} rows={1} placeholder="Message" aria-label="Message" autoComplete="off" autoCapitalize="sentences"
             readOnly={busy} value={draft?.text ?? ''}
@@ -328,9 +356,10 @@ export function Voice({ device, thread, offline, blocked, refresh, lock, command
               setError('');
             }} />
         </label>
-        <Button label="Take photo" disabled={!canAttach} onPress={() => camera.current?.click()}>
+        <span className="photo-picker">
           <Camera size={21} color={color.muted} />
-        </Button>
+          <input type="file" accept="image/*" aria-label="Take photo" capture="environment" disabled={!canAttach} onChange={choose} />
+        </span>
       </div>
       <Button label="Record voice" disabled={unavailable || busy} filled={!canSend} onPress={() => {
         if (unavailable || busy || inFlight.current) return;
@@ -347,13 +376,12 @@ export function Voice({ device, thread, offline, blocked, refresh, lock, command
       </Button> : draft && <Button label="Send message" disabled={unavailable || busy || !canSend} filled onPress={() => deliver('ask')}>
         <Send size={20} color={color.ink} />
       </Button>}
-    </View>
+    </div>
   </View>;
 }
 
 const styles = StyleSheet.create({
   footer: { gap: 7 },
-  compose: { flexDirection: 'row', alignItems: 'flex-end', gap: 6 },
   button: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: color.panel },
   filled: { backgroundColor: color.lime },
   ink: { color: color.ink },
@@ -370,7 +398,6 @@ const styles = StyleSheet.create({
   transcript: { minHeight: 56, maxHeight: 174, marginTop: 6, flexGrow: 0 },
   provisional: { color: color.lime },
   meter: { height: 42, justifyContent: 'center', overflow: 'hidden' },
-  hidden: { display: 'none' },
   recordingActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 6 },
   previews: { flexGrow: 0, borderRadius: 16, backgroundColor: color.panel },
   previewContent: { gap: 8, padding: 8 },

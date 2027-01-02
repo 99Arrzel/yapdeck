@@ -31,8 +31,7 @@ html, body {
 
 #root, .sheet-viewport {
   position: fixed;
-  inset: var(--keyboard-top, 0px) 0 0;
-  height: var(--keyboard-height-available, auto);
+  inset: 0;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -40,7 +39,16 @@ html, body {
   padding-top: env(safe-area-inset-top);
 }
 
-#root { padding-bottom: max(16px, var(--bottom-inset, env(safe-area-inset-bottom))); }
+#root { padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+
+/* WebKit paints the caret in document coordinates, independently of fixed layers. */
+html[data-keyboard] :is(#root, .sheet-viewport) {
+  position: absolute;
+  top: var(--keyboard-top);
+  bottom: auto;
+  height: var(--keyboard-height-available);
+}
+html[data-keyboard] #root { padding-bottom: 7px; }
 
 /* Keep selection, text editing, pinch zoom and link previews available in replies. */
 :is(button, [role=button], [role=switch], [role=radio], [role=checkbox]) {
@@ -66,7 +74,35 @@ body :is(input:not([type=checkbox]), textarea):focus {
 /* Focus the whole pill, never draw a square around its editable middle. */
 body .search-field:focus-within { box-shadow: inset 0 0 0 1.5px #d0fc78; }
 body .search-field > input:focus, body .message-entry > textarea:focus { box-shadow: none; }
-body .message-field > [role=button] { background-color: transparent; }
+.compose-row:not([hidden]) { display: flex; align-items: flex-end; gap: 6px; }
+html:not([data-keyboard]) .compose-row.picking {
+  position: fixed;
+  z-index: 1;
+  border-radius: 24px;
+  background: #101215;
+  box-shadow: 0 0 0 100vmax rgb(0 0 0 / 45%);
+}
+/* WebKit anchors the native menu to the input's box, or the tap on older iOS. */
+.photo-picker {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  height: 44px;
+  border-radius: 50%;
+  touch-action: manipulation;
+}
+.photo-picker input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.photo-picker:has(:disabled) { opacity: 0.42; }
+.photo-picker:has(:enabled):active { opacity: 0.68; }
+.photo-picker:has(:focus-visible) { outline: 2px solid #d0fc78; outline-offset: -2px; }
 .message-field {
   display: flex;
   flex: 1;
@@ -129,7 +165,7 @@ body .message-field > [role=button] { background-color: transparent; }
   width: min(100%, 610px);
   max-height: 100%;
   min-height: 0;
-  padding-bottom: max(12px, var(--bottom-inset, env(safe-area-inset-bottom)));
+  padding-bottom: max(12px, env(safe-area-inset-bottom));
   background: #1b1e23;
   border-radius: 28px 28px 0 0;
   outline: none;
@@ -137,6 +173,7 @@ body .message-field > [role=button] { background-color: transparent; }
   transition: transform 280ms cubic-bezier(.32,.72,0,1);
 }
 body .sheet:focus { outline: none; }
+html[data-keyboard] .sheet { padding-bottom: 12px; }
 .sheet-shade:is([data-starting-style], [data-ending-style]) { opacity: 0; }
 .sheet:is([data-starting-style], [data-ending-style]) { transform: translateY(100%); }
 :is(.sheet-shade, .sheet)[data-swiping] { transition: none; }

@@ -103,40 +103,57 @@ const connectStyles = StyleSheet.create({
   secondary: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
 });
 
-// An installed iPhone app can report a visual viewport shorter than the screen
-// even at rest. Only use its measurements to clear an on-screen keyboard.
 function useKeyboardViewport() {
   const [open, setOpen] = useState(false);
   useLayoutEffect(() => {
     const viewport = window.visualViewport;
     if (!viewport) return;
-    const style = document.documentElement.style;
+    const root = document.documentElement;
+    let width = root.clientWidth;
+    let restingHeight = 0;
+    let frame = 0;
     function reset() {
-      style.removeProperty('--keyboard-height-available');
-      style.removeProperty('--keyboard-top');
-      style.removeProperty('--bottom-inset');
+      root.removeAttribute('data-keyboard');
+      root.style.removeProperty('--keyboard-height-available');
+      root.style.removeProperty('--keyboard-top');
     }
-    const resize = () => {
+    const measure = () => {
+      frame = 0;
       const field = document.activeElement;
-      const editing = field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement;
-      const visible = editing && viewport.scale === 1 && window.innerHeight - viewport.height > 100;
+      const editing = field instanceof HTMLTextAreaElement || (field instanceof HTMLInputElement && field.type !== 'file');
+      // Installed WebKit can shrink innerHeight along with the visual viewport.
+      // Compare with the layout viewport and the unfocused height at this width.
+      const height = Math.max(root.clientHeight, window.innerHeight);
+      if (width !== root.clientWidth || (!editing && viewport.scale === 1)) {
+        width = root.clientWidth;
+        restingHeight = height;
+      }
+      const visible = editing && viewport.scale === 1 && Math.max(height, restingHeight) - viewport.height > 100;
       if (visible) {
-        style.setProperty('--keyboard-height-available', `${viewport.height}px`);
-        style.setProperty('--keyboard-top', `${Math.max(0, viewport.offsetTop)}px`);
-        style.setProperty('--bottom-inset', '0px');
-      } else reset();
+        // iOS can pan the document as well as the visual viewport. Use document
+        // coordinates for the whole chat, including the native text selection.
+        root.style.setProperty('--keyboard-top', `${Math.max(0, viewport.pageTop, window.scrollY)}px`);
+        root.style.setProperty('--keyboard-height-available', `${viewport.height}px`);
+        root.setAttribute('data-keyboard', '');
+      } else {
+        if (root.hasAttribute('data-keyboard')) reset();
+        if (!editing && viewport.scale === 1 && window.scrollY) window.scrollTo(0, 0);
+      }
       setOpen(visible);
     };
-    viewport.addEventListener('resize', resize);
-    viewport.addEventListener('scroll', resize);
-    document.addEventListener('focusin', resize);
-    document.addEventListener('focusout', resize);
-    resize();
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(measure); };
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
+    viewport.addEventListener('resize', schedule, options);
+    viewport.addEventListener('scroll', schedule, options);
+    window.addEventListener('resize', schedule, options);
+    window.addEventListener('scroll', schedule, options);
+    document.addEventListener('focusin', schedule, options);
+    document.addEventListener('focusout', schedule, options);
+    measure();
     return () => {
-      viewport.removeEventListener('resize', resize);
-      viewport.removeEventListener('scroll', resize);
-      document.removeEventListener('focusin', resize);
-      document.removeEventListener('focusout', resize);
+      controller.abort();
+      cancelAnimationFrame(frame);
       reset();
     };
   }, []);
