@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { ChevronRight, Terminal } from 'lucide-react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native-web';
+import { ChevronRight, Terminal } from 'lucide-react';
 import { acceptsArguments, type Pairing, type SlashCommand } from '../shared';
 import { loadCommands } from './api';
 import { color, s } from './ui';

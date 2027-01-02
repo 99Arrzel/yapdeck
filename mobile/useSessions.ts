@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { AppState } from 'react-native';
 import type { Pairing } from '../shared';
 import { request, type Snapshot } from './api';
 
@@ -19,7 +18,7 @@ export function usePoll<T>(device: Pairing, path: string | null, interval: numbe
     let pending = false;
     let timer: number;
     async function poll() {
-      if (pending || disposed || AppState.currentState === 'background') return;
+      if (pending || disposed || document.hidden) return;
       pending = true;
       try {
         const response = await request(device, endpoint, {
@@ -40,14 +39,17 @@ export function usePoll<T>(device: Pairing, path: string | null, interval: numbe
       }
     }
     void poll();
-    const listener = AppState.addEventListener('change', next => {
+    function resume() {
       clearTimeout(timer);
-      if (next === 'active') void poll();
-    });
+      if (!document.hidden) void poll();
+    }
+    document.addEventListener('visibilitychange', resume);
+    window.addEventListener('online', resume);
     return () => {
       disposed = true;
       clearTimeout(timer);
-      listener.remove();
+      document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener('online', resume);
     };
   }, [device, path, interval, revision]);
   return { state, offline, refresh: () => refresh(n => n + 1) };

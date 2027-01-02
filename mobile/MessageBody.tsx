@@ -1,7 +1,6 @@
-import { memo, useEffect, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ImageOff, X, ZoomIn, ZoomOut } from 'lucide-react-native';
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native-web';
+import { ImageOff, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { imageRefs } from '../media';
 import type { Pairing, TerminalSpan, Thread } from '../shared';
 import { request } from './api';
@@ -20,74 +19,98 @@ interface Attachment {
   photo?: string;
 }
 
-export function InlineImage({ device, session, src, alt, token, photo }: Attachment) {
-  const [failed, setFailed] = useState(false);
-  const [expanded, setExpanded] = useState(false);
-  const [zoom, setZoom] = useState(1);
-  const [ratio, setRatio] = useState(1.6);
-  const [blobUrl, setBlobUrl] = useState<string>();
-  const { width, height } = useWindowDimensions();
-  const insets = useSafeAreaInsets();
-  const path = photo ? `/sessions/${session}/photos/${photo}` : token ? `/sessions/${session}/images/${token}` : undefined;
-  const external = /^https:\/\//i.test(src) || /^data:image\/(png|jpeg|gif|webp);base64,/i.test(src);
+const rasterMime = /^image\/(?:png|jpeg|gif|webp)$/i;
+const publicImage = /^(?:https:\/\/|data:image\/(?:png|jpeg|gif|webp);base64,)/i;
 
-  // Browser images cannot set the private bridge header. Keep it off external URLs.
+export function InlineImage({ device, session, src, alt, token, photo }: Attachment) {
+  const [attachment, setAttachment] = useState<{ device: Pairing; path: string; uri: string | null }>();
+  const endpoint = photo ? `photos/${encodeURIComponent(photo)}` : token ? `images/${encodeURIComponent(token)}` : undefined;
+  const path = endpoint ? `/sessions/${encodeURIComponent(session)}/${endpoint}` : undefined;
+
+  // Fetch private images only from the bridge, never send its bearer token to an external image.
   useEffect(() => {
-    if (!path || Platform.OS !== 'web') return;
+    if (!path) return;
     let disposed = false;
     let url: string | undefined;
-    request(device, path, {}).then(response => response.blob()).then(blob => {
-      if (!disposed) {
+    void (async () => {
+      try {
+        const response = await request(device, path, {});
+        if (disposed) return;
+        if (!rasterMime.test(response.headers.get('Content-Type') ?? '')) throw new Error('Unsupported image type');
+        const blob = await response.blob();
+        if (disposed) return;
         url = URL.createObjectURL(blob);
-        setBlobUrl(url);
+        setAttachment({ device, path, uri: url });
+      } catch {
+        if (!disposed) setAttachment({ device, path, uri: null });
       }
-    }).catch(() => { if (!disposed) setFailed(true); });
+    })();
     return () => {
       disposed = true;
       if (url) URL.revokeObjectURL(url);
     };
   }, [device, path]);
 
-  if (failed || (!path && !external)) return <View style={[s.row, styles.missing]}>
+  const uri = path
+    ? attachment?.device === device && attachment.path === path ? attachment.uri : undefined
+    : publicImage.test(src) ? src : null;
+  if (uri === undefined) return <ActivityIndicator color={color.lime} />;
+  return uri === null ? <MissingImage alt={alt} /> : <ImagePreview key={uri} uri={uri} alt={alt} />;
+}
+
+function MissingImage({ alt }: { alt: string }) {
+  return <View style={[s.row, styles.missing]}>
     <ImageOff color={color.muted} size={18} />
     <Text style={s.muted}>{alt ? `${alt} · ` : ''}Image unavailable</Text>
   </View>;
-  const source = !path ? { uri: src } : Platform.OS === 'web' ? { uri: blobUrl } : {
-    uri: device.origin + path, headers: { Authorization: `Bearer ${device.token}` },
-  };
-  if (!source.uri) return <ActivityIndicator color={color.lime} />;
+}
+
+function ImagePreview({ uri, alt }: { uri: string; alt: string }) {
+  const [failed, setFailed] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [ratio, setRatio] = useState(1.6);
   const label = alt || 'Agent image';
-  return <View style={{ maxWidth: Math.min(width - 64, 546), width: '100%' }}>
-    <Pressable accessibilityRole="button" accessibilityLabel={`Enlarge ${label}`} onPress={() => { setZoom(1); setExpanded(true); }}>
-      <Image source={source} accessibilityLabel={label} resizeMode="contain" onError={() => setFailed(true)}
-        style={[styles.preview, { aspectRatio: ratio }]}
-        onLoad={event => {
-          const image = event.nativeEvent?.source;
-          if (image?.width && image.height) setRatio(image.width / image.height);
-          else if (Platform.OS === 'web') Image.getSize(source.uri!, (w, h) => setRatio(w / h));
+  if (failed) return <MissingImage alt={alt} />;
+  return <div style={{ width: '100%', maxWidth: 'min(546px, calc(100vw - 64px))' }}>
+    <Pressable accessibilityRole="button" accessibilityLabel={`Enlarge ${label}`} onPress={() => setExpanded(true)}>
+      <img src={uri} alt={label} referrerPolicy="no-referrer" onError={() => setFailed(true)}
+        style={{ display: 'block', width: '100%', maxHeight: 460, borderRadius: 10, backgroundColor: color.panel,
+          objectFit: 'contain', aspectRatio: ratio }}
+        onLoad={({ currentTarget: { naturalWidth, naturalHeight } }) => {
+          if (naturalWidth && naturalHeight) setRatio(naturalWidth / naturalHeight);
         }} />
     </Pressable>
-    {expanded && <Modal visible animationType="fade" onRequestClose={() => setExpanded(false)}>
-      <View style={s.screen}>
-        {Platform.OS === 'web' ? <>
-          <ScrollView horizontal>
-            <ScrollView style={{ width: width * zoom, height }}>
-              <Image source={source} accessibilityLabel={label} resizeMode="contain"
-                style={{ width: width * zoom, height: Math.max(height, width * zoom / ratio) }} />
-            </ScrollView>
-          </ScrollView>
-          <Pressable accessibilityRole="button" accessibilityLabel={zoom === 1 ? 'Zoom in' : 'Zoom out'}
-            style={[s.iconButton, styles.zoom, { top: insets.top + 12 }]} onPress={() => setZoom(zoom === 1 ? 2.5 : 1)}>
-            {zoom === 1 ? <ZoomIn color={color.white} /> : <ZoomOut color={color.white} />}
-          </Pressable>
-        </> : <ScrollView maximumZoomScale={6} minimumZoomScale={1} centerContent>
-          <Image source={source} accessibilityLabel={label} resizeMode="contain" style={{ width, height }} />
-        </ScrollView>}
-        <Pressable accessibilityRole="button" accessibilityLabel="Close image" onPress={() => setExpanded(false)}
-          style={[s.iconButton, styles.close, { top: insets.top + 12 }]}><X color={color.white} /></Pressable>
-      </View>
-    </Modal>}
-  </View>;
+    {expanded && <ImageModal uri={uri} label={label} close={() => setExpanded(false)} />}
+  </div>;
+}
+
+function ImageModal({ uri, label, close }: { uri: string; label: string; close: () => void }) {
+  const [zoomed, setZoomed] = useState(false);
+  const viewport = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const area = viewport.current;
+    if (zoomed && area) area.scrollTo((area.scrollWidth - area.clientWidth) / 2, (area.scrollHeight - area.clientHeight) / 2);
+  }, [zoomed]);
+  const size = zoomed ? '250%' : '100%';
+  return <Modal visible animationType="fade" accessibilityLabel={label} onRequestClose={close}>
+    <View style={s.screen}>
+      <div ref={viewport} tabIndex={zoomed ? 0 : undefined} role={zoomed ? 'region' : undefined}
+        aria-label={zoomed ? 'Zoomed image' : undefined}
+        style={{ flex: 1, overflow: zoomed ? 'auto' : 'hidden',
+          margin: 'env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)' }}>
+        <img src={uri} alt={label} referrerPolicy="no-referrer" draggable={false}
+          style={{ display: 'block', width: size, height: size, objectFit: 'contain' }} />
+      </div>
+      <div style={{ display: 'flex', gap: 10, position: 'absolute', top: 'calc(12px + env(safe-area-inset-top))', right: 16 }}>
+        <Pressable accessibilityRole="button" accessibilityLabel={zoomed ? 'Zoom out' : 'Zoom in'}
+          style={s.iconButton} onPress={() => setZoomed(value => !value)}>
+          {zoomed ? <ZoomOut color={color.white} /> : <ZoomIn color={color.white} />}
+        </Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="Close image" onPress={close}
+          style={s.iconButton}><X color={color.white} /></Pressable>
+      </div>
+    </View>
+  </Modal>;
 }
 
 interface Props {
@@ -113,7 +136,7 @@ export const MessageBody = memo(function MessageBody({ device, session, images, 
       if (span.start > cursor) runs.push(text.slice(cursor, span.start));
       if (span.end > cursor) {
         runs.push(<Text key={index} style={{
-          color: span.fg, backgroundColor: span.bg, fontFamily: span.bold ? 'YapDeckBold' : 'YapDeckMono',
+          color: span.fg, backgroundColor: span.bg, fontFamily: span.bold ? 'YapDeckBold, monospace' : 'YapDeckMono, monospace',
           fontStyle: span.italic ? 'italic' : 'normal', textDecorationLine: span.underline ? 'underline' : 'none',
         }}>{text.slice(Math.max(cursor, span.start), Math.min(span.end, end))}</Text>);
         cursor = Math.min(span.end, end);
@@ -122,7 +145,7 @@ export const MessageBody = memo(function MessageBody({ device, session, images, 
       index++;
     }
     if (cursor < end) runs.push(text.slice(cursor, end));
-    nodes.push(<Text selectable key={`text-${from}`} allowFontScaling={false} style={styles.output}>{runs}</Text>);
+    nodes.push(<Text selectable key={`text-${from}`} style={styles.output}>{runs}</Text>);
     cursor = end;
   }
   const refs = terminal ? imageRefs(text) : [];
@@ -164,10 +187,7 @@ export const MessageBody = memo(function MessageBody({ device, session, images, 
 });
 
 const styles = StyleSheet.create({
-  output: { fontFamily: 'YapDeckMono', fontSize: 13, lineHeight: 17, color: color.white },
+  output: { fontFamily: 'YapDeckMono, monospace', fontSize: 13, lineHeight: 17, color: color.white },
   message: { gap: 12 },
-  preview: { width: '100%', maxHeight: 460, borderRadius: 10, backgroundColor: color.panel },
-  close: { position: 'absolute', right: 16 },
-  zoom: { position: 'absolute', right: 70 },
   missing: { paddingVertical: 8 },
 });

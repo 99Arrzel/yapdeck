@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native-web';
 import { color, s } from './ui';
 import { cellText } from './Markdown';
 
@@ -68,7 +68,6 @@ export function MessageTable({ headers, rows }: { headers: string[]; rows: strin
   function renderRow(cells: string[], header: boolean, row: number) {
     return <View role="row" key={row} style={[styles.row, header ? styles.header : row % 2 === 0 && styles.stripe]}>
       {cells.map((cell, i) => <Text key={i} role={header ? 'columnheader' : 'cell'} selectable
-        accessibilityLabel={!header && Platform.OS !== 'web' && headers[i] ? `${headers[i]}: ${cell || 'empty'}` : undefined}
         style={[styles.cell, i < headers.length - 1 && styles.cellDivider, header && styles.headerText,
           { width: widths[i] + cellWidth }]}>
         {cellText(cell)}
@@ -106,14 +105,14 @@ export function MessageTable({ headers, rows }: { headers: string[]; rows: strin
       })}
     </> : <>
       {overflow && <Text style={s.caption}>← Scroll sideways for more columns →</Text>}
-      <ScrollView horizontal showsHorizontalScrollIndicator style={styles.viewport}
-        role={overflow ? 'region' : undefined} accessibilityLabel={overflow ? 'Scrollable comparison table' : undefined}
+      <div style={{ overflowX: 'auto', border: `1px solid ${color.line}`, borderRadius: 10, backgroundColor: color.panel }}
+        role={overflow ? 'region' : undefined} aria-label={overflow ? 'Scrollable comparison table' : undefined}
         tabIndex={overflow ? 0 : undefined}>
         <View role="table" accessibilityLabel="Comparison table" style={styles.table}>
           {renderRow(headers, true, -1)}
           {rows.map((row, i) => renderRow(row, false, i))}
         </View>
-      </ScrollView>
+      </div>
     </>}
   </View>;
 }
@@ -123,7 +122,6 @@ const styles = StyleSheet.create({
   toggle: { alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center', paddingHorizontal: 14,
     borderRadius: 9, backgroundColor: color.raised },
   toggleText: { color: color.lime },
-  viewport: { flexGrow: 0, borderWidth: 1, borderColor: color.line, borderRadius: 10, backgroundColor: color.panel },
   table: { alignSelf: 'flex-start' },
   row: { flexDirection: 'row', borderBottomWidth: StyleSheet.hairlineWidth, borderColor: color.line },
   header: { backgroundColor: color.raised },

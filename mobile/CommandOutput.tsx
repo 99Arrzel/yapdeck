@@ -1,6 +1,5 @@
 import { useRef, useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { Modal, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, View } from 'react-native-web';
 import type { Pairing, Thread } from '../shared';
 import { post } from './api';
 import { LiveOutput } from './LiveOutput';

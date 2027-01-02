@@ -1,8 +1,7 @@
-import { Platform } from 'react-native';
 import type { AlertPreferences, CommandCatalog, Pairing, Session, Space, Thread } from '../shared';
 
 export type Snapshot = {
-  sessions: Session[]; thread?: Thread; push: boolean; spaces: Space[]; profiles: string[];
+  sessions: Session[]; thread?: Thread; push: boolean; pushId?: string; spaces: Space[]; profiles: string[];
   alerts: AlertPreferences; desktopAvailable: boolean; activityAvailable: boolean;
 };
 
@@ -12,12 +11,11 @@ export async function pair(code: string): Promise<Pairing> {
     parsed = JSON.parse(code);
     const { origin, token } = parsed;
     const url = new URL(origin);
-    const localPreview = Platform.OS === 'web' && origin === 'http://127.0.0.1:8787';
-    if ((!localPreview && url.protocol !== 'https:') || url.origin !== origin || !/^[a-f0-9]{64}$/.test(token)) {
+    if (url.protocol !== 'https:' || url.origin !== origin || !/^[a-f0-9]{64}$/.test(token)) {
       throw new Error();
     }
   } catch {
-    throw new Error('Scan the code from bun run pair, not the Expo code.');
+    throw new Error('Scan the private QR code from bun run pair on your own computer.');
   }
   const { token } = await post<{ token: string }>(parsed, '/pair');
   return { origin: parsed.origin, token };

@@ -1,11 +1,11 @@
 import type { ReactNode } from 'react';
-import { Alert, Linking, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Square, SquareCheck } from 'lucide-react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native-web';
+import { Square, SquareCheck } from 'lucide-react';
 import type { Token } from 'markdown-it/browser';
 import { inlineTokens } from './reply';
 import { color, CopyButton, s } from './ui';
 
-const mono = Platform.OS === 'ios' ? 'Menlo' : 'monospace';
+const linkStyle = { color: color.lime, textDecoration: 'underline' };
 
 function inline(tokens: Token[], skip = 0) {
   let pos = 0;
@@ -21,8 +21,7 @@ function inline(tokens: Token[], skip = 0) {
         const href = token.attrGet('href');
         const label = runs();
         if (typeof href !== 'string' || !/^https?:\/\//i.test(href)) nodes.push(...label);
-        else nodes.push(<Text key={key} accessibilityRole="link" accessibilityHint={href} style={styles.link}
-          onPress={() => Linking.openURL(href).catch(() => Alert.alert('Could not open link', href))}>{label}</Text>);
+        else nodes.push(<a key={key} href={href} target="_blank" rel="noopener noreferrer" style={linkStyle}>{label}</a>);
       } else if (token.nesting === 1) {
         const style = token.tag === 'strong' ? styles.bold : token.tag === 'em' ? styles.italic : styles.strike;
         nodes.push(<Text key={key} style={style}>{runs()}</Text>);
@@ -119,8 +118,7 @@ const styles = StyleSheet.create({
   bold: { fontWeight: '700' },
   italic: { fontStyle: 'italic' },
   strike: { textDecorationLine: 'line-through' },
-  link: { color: color.lime, textDecorationLine: 'underline' },
-  inlineCode: { backgroundColor: color.raised, color: color.lime, fontFamily: mono, fontSize: 14 },
+  inlineCode: { backgroundColor: color.raised, color: color.lime, fontFamily: 'monospace', fontSize: 14 },
   list: { gap: 7 },
   item: { flexDirection: 'row', gap: 8 },
   marker: { color: color.lime, fontWeight: '600', minWidth: 16, textAlign: 'center' },
@@ -130,5 +128,5 @@ const styles = StyleSheet.create({
   rule: { height: 1, backgroundColor: color.line, marginVertical: 4 },
   code: { backgroundColor: color.panel, borderRadius: 12, overflow: 'hidden' },
   bar: { backgroundColor: color.raised, paddingHorizontal: 12, minHeight: 40 },
-  source: { fontFamily: mono, color: color.white, fontSize: 14, lineHeight: 21, padding: 12 },
+  source: { fontFamily: 'monospace', color: color.white, fontSize: 14, lineHeight: 21, padding: 12 },
 });

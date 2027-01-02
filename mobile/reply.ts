@@ -2,7 +2,7 @@ import MarkdownIt, { type Token } from 'markdown-it/browser';
 import { imageRefs } from '../media';
 import { richBlocks } from './richBlocks';
 
-// Only tokenize. Native views render the result, never HTML. The existing embed
+// Only tokenize. React components render the result, never raw HTML. The existing embed
 // parsers retain exact image paths and protect literal pipes in table cells.
 const md = new MarkdownIt({ html: false, linkify: true }).disable(['image', 'table']);
 md.linkify.set({ fuzzyLink: false, fuzzyEmail: false });

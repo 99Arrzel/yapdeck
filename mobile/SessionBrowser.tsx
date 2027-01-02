@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Check, Ellipsis, Plus, Radio } from 'lucide-react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native-web';
+import { Check, Ellipsis, Plus, Radio } from 'lucide-react';
 import { OMP_SPACE, type Session, type Space } from '../shared';
 import { color, s } from './ui';
 

@@ -1,7 +1,6 @@
 import { type ComponentRef, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useFonts } from 'expo-font';
-import { MessageCircle, Pause, Play } from 'lucide-react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native-web';
+import { MessageCircle, Pause, Play } from 'lucide-react';
 import type { Pairing, TerminalOutput, Thread } from '../shared';
 import { MessageBody } from './MessageBody';
 import { usePoll } from './useSessions';
@@ -14,11 +13,7 @@ export function LiveOutput({ device, thread, wrap, openChat }: Props) {
   const [paused, setPaused] = useState(false);
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const { state, offline } = usePoll<TerminalOutput>(device, paused ? null : `/sessions/${id}/output`, 1000);
-  const [fontsReady, fontError] = useFonts({
-    YapDeckMono: require('../assets/fonts/JetBrainsMonoNerdFontMono-Regular.ttf'),
-    YapDeckBold: require('../assets/fonts/JetBrainsMonoNerdFontMono-Bold.ttf'),
-  });
-  const output = state && fontsReady && <MessageBody terminal={thread} device={device} session={id} images={state.images}
+  const output = state && <MessageBody terminal={thread} device={device} session={id} images={state.images}
     text={state.text || 'Empty screen'} spans={state.spans} />;
   return <View style={styles.frame}>
     <View style={s.between}>
@@ -39,9 +34,8 @@ export function LiveOutput({ device, thread, wrap, openChat }: Props) {
       <Text numberOfLines={2} style={styles.activity}>{state.activity}</Text> : null}
     <ScrollView ref={scroll} style={styles.screen} contentContainerStyle={styles.content}
       onContentSizeChange={() => { if (!paused) scroll.current?.scrollToEnd({ animated: false }); }}>
-      {fontError ? <Text style={s.error}>Terminal font failed to load. Reopen YapDeck to retry.</Text> :
-        !output ? <ActivityIndicator color={color.lime} /> : wrap ? output :
-          <ScrollView horizontal showsHorizontalScrollIndicator>{output}</ScrollView>}
+      {!output ? <ActivityIndicator color={color.lime} /> : wrap ? output :
+        <ScrollView horizontal showsHorizontalScrollIndicator>{output}</ScrollView>}
     </ScrollView>
   </View>;
 }

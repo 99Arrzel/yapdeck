@@ -1,7 +1,6 @@
 import { useRef, useState } from 'react';
-import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { CircleX, MessageCircle, Terminal, X } from 'lucide-react-native';
+import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native-web';
+import { CircleX, MessageCircle, Terminal, X } from 'lucide-react';
 import type { Session } from '../shared';
 import type { Computer } from './computers';
 import { post } from './api';
@@ -24,7 +23,6 @@ export function SessionOptions({ device, session, space, offline, dismiss, open,
   const [closing, setClosing] = useState(false);
   const [error, setError] = useState('');
   const submitting = useRef(false);
-  const insets = useSafeAreaInsets();
   const location = [device.name, session.terminal && space || session.project, sessionTab(session), session.terminal, session.profile || 'Personal'];
 
   function cancel() {
@@ -49,7 +47,7 @@ export function SessionOptions({ device, session, space, offline, dismiss, open,
   return <Modal transparent visible animationType="fade" onRequestClose={cancel}>
     <View style={styles.overlay}>
       <Pressable accessibilityLabel="Dismiss options" style={StyleSheet.absoluteFill} onPress={cancel} />
-      <View style={[styles.sheet, { paddingBottom: Math.max(20, insets.bottom) }]}>
+      <View style={styles.sheet}>
         <View style={s.between}>
           <Text style={[s.label, confirm && styles.danger]}>{confirm ? 'CLOSE SESSION?' : 'SESSION OPTIONS'}</Text>
           <Pressable accessibilityRole="button" accessibilityLabel="Dismiss" style={s.iconButton} onPress={cancel} disabled={closing}>

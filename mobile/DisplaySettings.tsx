@@ -1,27 +1,14 @@
 import { useState } from 'react';
-import { Modal, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import * as SecureStore from 'expo-secure-store';
-import { Check, MessageCircle, SquareTerminal, WrapText } from 'lucide-react-native';
+import { Modal, Pressable, StyleSheet, Switch, Text, View } from 'react-native-web';
+import { Check, MessageCircle, SquareTerminal, WrapText } from 'lucide-react';
 import { color, s } from './ui';
 
 type Display = { live: boolean; wrap: boolean };
-const legacyKey = 'yapdeck.display';
-const displayKey = (origin: string) => `${legacyKey}.${encodeURIComponent(origin).replaceAll('_', '__').replaceAll('%', '_')}`;
+const displayKey = (origin: string) => `yapdeck.display.${origin}`;
 
 export function loadDisplay(origin: string): Display {
-  const key = displayKey(origin);
-  const store = Platform.OS === 'web' ? localStorage : SecureStore;
-  const current = store.getItem(key);
-  if (current) return JSON.parse(current);
-  const previous = store.getItem(legacyKey);
-  if (previous) {
-    store.setItem(key, previous);
-    if (Platform.OS === 'web') localStorage.removeItem(legacyKey);
-    else void SecureStore.deleteItemAsync(legacyKey);
-    return JSON.parse(previous);
-  }
-  return { live: false, wrap: true };
+  const current = localStorage.getItem(displayKey(origin));
+  return current ? JSON.parse(current) : { live: false, wrap: true };
 }
 
 type Props = { origin: string; display: Display; change: (next: Display) => void; dismiss: () => void };
@@ -29,13 +16,11 @@ type Props = { origin: string; display: Display; change: (next: Display) => void
 export function DisplaySettings({ origin, display, change, dismiss }: Props) {
   const key = displayKey(origin);
   const [error, setError] = useState(false);
-  const insets = useSafeAreaInsets();
 
   function update(next: Display) {
     const value = JSON.stringify(next);
     try {
-      if (Platform.OS === 'web') localStorage.setItem(key, value);
-      else SecureStore.setItem(key, value);
+      localStorage.setItem(key, value);
       setError(false);
     } catch {
       setError(true);
@@ -46,7 +31,7 @@ export function DisplaySettings({ origin, display, change, dismiss }: Props) {
   return <Modal transparent visible animationType="fade" onRequestClose={dismiss}>
     <View style={styles.overlay}>
       <Pressable accessibilityLabel="Dismiss settings" style={StyleSheet.absoluteFill} onPress={dismiss} />
-      <View style={[styles.sheet, { paddingBottom: Math.max(24, insets.bottom) }]}>
+      <View style={[styles.sheet, { paddingBottom: 24 }]}>
         <View style={s.between}>
           <Text accessibilityRole="header" style={styles.heading}>Settings</Text>
           <Pressable accessibilityRole="button" style={styles.done} onPress={dismiss}>

@@ -1,14 +1,22 @@
-import { authorize, redeem, revoke, saveAlerts, setPush } from './auth';
+import { authorize, cookieKey, cookieName, credential, pushId, redeem, revoke, saveAlerts, setPush, sourceTag } from './auth';
 import { activityAvailable, defaults, desktopAvailable, parsePreferences } from './alertRules';
-import { companion, setupAlerts } from './companion';
-import { testTarget } from './push';
+import { webAsset } from './webApp';
+import { applicationServerKey, testTarget, webTarget } from './push';
 import { serveImage } from './images';
 import { monitor, testNotification, watch } from './notifications';
 import { createSession, sessionCommands, sessionOutput, sessionPhoto, sessionRequest, sessions } from './sessions';
 import { dictationSocket } from './dictationSocket';
 import { diagramAsset } from './diagrams';
 
-const preview = 'http://localhost:8081';
+// Additional workstations must opt in to the exact origin hosting the phone UI.
+const otherApps = new Set((process.env.YAPDECK_WEB_ORIGINS ?? '').split(',').map(url => url.trim()).filter(url => {
+  if (!url) return false;
+  const parsed = new URL(url);
+  if (parsed.protocol !== 'https:' || parsed.origin !== url) throw new Error('Use HTTPS origins without paths in YAPDECK_WEB_ORIGINS.');
+  return true;
+}));
+const webPushScript = Bun.file(new URL('./pushWorker.js', import.meta.url));
+const cookieOptions = 'Path=/; Secure; HttpOnly; SameSite=Strict';
 
 function problem(status: number, error: string) {
   return Response.json({ error }, { status });
@@ -21,21 +29,26 @@ function snapshot(request: Request, value: object) {
   return new Response(json, { headers: { 'Content-Type': 'application/json', ETag: etag } });
 }
 
-async function handle(request: Request) {
+async function handle(request: Request, local: boolean) {
   const { pathname, searchParams } = new URL(request.url);
   const post = request.method === 'POST';
-  const token = request.headers.get('Authorization')?.match(/^Bearer ([0-9a-f]{64})$/)?.[1];
+  const bearer = request.headers.get('Authorization')?.match(/^Bearer ((?:web:)?[0-9a-f]{64})$/)?.[1];
+  const token = bearer && credential(bearer, local ? cookieKey(request) : undefined);
   if (!token) return problem(401, 'Pair this device first.');
   if (pathname === '/pair' && post) {
     const key = redeem(token);
-    return key ? Response.json({ token: key }) : problem(401, 'Pairing code invalid or expired. Generate a new code.');
+    if (!key) return problem(401, 'Pairing code invalid or expired. Generate a new code.');
+    if (!local) return Response.json({ token: key });
+    return Response.json({ token: `web:${sourceTag(authorize(key)!)}` }, {
+      headers: { 'Set-Cookie': `${cookieName}=${key}; ${cookieOptions}; Max-Age=31536000` },
+    });
   }
   const device = authorize(token);
   if (!device) return problem(401, 'Access revoked. Pair again.');
   if (pathname === '/state' && request.method === 'GET') {
     const state = await sessions(searchParams.get('session'));
     return snapshot(request, {
-      ...state, push: !!device.push, alerts: device.alerts ?? defaults, desktopAvailable, activityAvailable,
+      ...state, push: !!device.push, pushId: pushId(device), alerts: device.alerts ?? defaults, desktopAvailable, activityAvailable,
     });
   }
   const image = pathname.match(/^\/sessions\/([0-9a-f-]{36})\/images\/([0-9a-f-]{36})$/);
@@ -49,10 +62,13 @@ async function handle(request: Request) {
     const screen = await sessionOutput(output[1]);
     return screen ? snapshot(request, screen) : problem(409, 'Waiting for the OMP terminal.');
   }
+  if (pathname === '/push-key' && !post) return Response.json({ publicKey: applicationServerKey() });
   if (!post) return problem(404, 'Unknown request.');
   if (pathname === '/unpair') {
     revoke();
-    return Response.json({ ok: true });
+    return Response.json({ ok: true }, {
+      headers: local ? { 'Set-Cookie': `${cookieName}=; ${cookieOptions}; Max-Age=0` } : undefined,
+    });
   }
   if (pathname === '/notification-preferences' || pathname === '/test-notification') {
     const body = await request.text();
@@ -66,16 +82,14 @@ async function handle(request: Request) {
     if (!saveAlerts(current, alerts)) return problem(401, 'Pairing changed.');
     return Response.json(alerts);
   }
-  if (pathname === '/alerts/setup') return setupAlerts(device);
   if (pathname === '/alerts') {
-    const body = await request.json() as { push?: unknown } | null;
-    const push = body?.push;
-    if (push !== null && (typeof push !== 'string' || !/^(Expo|Exponent)PushToken\[[\w-]+\]$/.test(push))) {
-      return problem(400, 'Invalid push registration.');
-    }
-    if (typeof push === 'string') return testTarget(device, push, true);
-    setPush(device);
-    return Response.json({ ok: true });
+    const body = await request.text();
+    if (body.length > 4096) return problem(413, 'Invalid subscription.');
+    const { push } = JSON.parse(body) ?? {};
+    if (push === null) return setPush(device) ? Response.json({ ok: true }) : problem(409, 'Pairing changed.');
+    const target = webTarget(push);
+    if (!target) return problem(400, 'Invalid Web Push registration.');
+    return testTarget(device, target, true);
   }
   if (pathname === '/sessions') {
     const body = await request.text();
@@ -104,26 +118,37 @@ Bun.serve({
   async fetch(request, server) {
     const origin = request.headers.get('Origin');
     const path = new URL(request.url).pathname;
-    if (request.method === 'GET' && path.startsWith('/diagrams/')) return diagramAsset(path);
+    if (request.method === 'GET' || request.method === 'HEAD') {
+      if (path.startsWith('/diagrams/')) return diagramAsset(path);
+      // Existing Home Screen alert subscriptions retain their worker URL and scope.
+      if (path === '/push.js' || path === '/alerts/sw.js') {
+        return new Response(webPushScript, { headers: {
+          'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache',
+          'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin',
+        } });
+      }
+      const oldIcon = /^\/alerts\/(?:[a-f0-9]{32}\/)?$/.test(path);
+      const asset = webAsset(oldIcon ? '/' : path);
+      if (asset) return asset;
+    }
+    const host = request.headers.get('Host');
+    const local = !origin || origin === `https://${host}` ||
+      (origin === `http://${host}` && /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host ?? ''));
+    if (!local && !otherApps.has(origin!)) return problem(403, 'Origin not allowed.');
     if (path === '/dictation') {
-      // React Native's WebSocket can send a matching http(s) origin or no origin.
-      if (origin && origin !== preview && origin !== `https://${request.headers.get('host')}` &&
-          origin !== `http://${request.headers.get('host')}`) return problem(403, 'Origin not allowed.');
-      if (server.upgrade(request, { data: {} })) return;
+      if (server.upgrade(request, { data: { cookie: local && origin ? cookieKey(request) : undefined } })) return;
       return problem(426, 'Use a WebSocket for dictation.');
     }
-    const alertsPage = path.startsWith('/alerts/') && path !== '/alerts/setup';
-    if (!alertsPage && origin && origin !== preview) return problem(403, 'Origin not allowed.');
     let response: Response;
     try {
-      response = alertsPage ? await companion(request, path) :
-        request.method === 'OPTIONS' ? new Response(null, { status: 204 }) : await handle(request);
+      response = request.method === 'OPTIONS' ? new Response(null, { status: 204 }) : await handle(request, local);
     } catch (error) {
       response = error instanceof SyntaxError ? problem(400, 'Invalid request.') : problem(500, 'Workstation request failed.');
     }
     response.headers.set('Cache-Control', 'no-store');
-    if (!alertsPage && origin === preview) {
-      response.headers.set('Access-Control-Allow-Origin', preview);
+    if (!local && origin) {
+      response.headers.set('Access-Control-Allow-Origin', origin);
+      response.headers.set('Vary', 'Origin');
       response.headers.set('Access-Control-Allow-Methods', 'GET, POST');
       response.headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type, If-None-Match');
       response.headers.set('Access-Control-Expose-Headers', 'ETag');

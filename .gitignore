@@ -1,9 +1,5 @@
 node_modules/
-.expo/
 dist/
-web-build/
-ios/
-android/
 *.tsbuildinfo
 *.log
 .DS_Store
@@ -12,7 +8,6 @@ android/
 .netrc
 .direnv/
 .envrc
-*.mobileprovision
 *.p8
 *.p12
 *.pfx

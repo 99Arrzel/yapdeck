@@ -1,0 +1,41 @@
+@font-face {
+  font-family: YapDeckMono;
+  src: url('/regular.ttf') format('truetype');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: YapDeckBold;
+  src: url('/bold.ttf') format('truetype');
+  font-display: swap;
+}
+
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: #101215;
+  color: #f6f7f1;
+}
+
+/* The RN Web scroll views own scrolling; the shell follows the available screen. */
+#root {
+  position: fixed;
+  inset-inline: 0;
+  top: var(--app-top, 0px);
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  height: var(--app-height, 100dvh);
+  box-sizing: border-box;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+/* Dialogs are portalled outside the root; keep controls clear of the keyboard and home indicator. */
+body [aria-modal="true"] {
+  top: var(--app-top, 0px);
+  height: var(--app-height, 100dvh);
+  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+  padding-bottom: env(safe-area-inset-bottom);
+}

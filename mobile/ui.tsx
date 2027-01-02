@@ -1,8 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
-import { AudioLines, Check, Copy } from 'lucide-react-native';
-import * as Clipboard from 'expo-clipboard';
-import Svg, { Circle, Line } from 'react-native-svg';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native-web';
+import { AudioLines, Check, Copy } from 'lucide-react';
 
 export const color = {
   bg: '#101215', panel: '#1b1e23', raised: '#252930', line: '#30343a', white: '#f6f7f1', muted: '#a3a9b2',
@@ -18,8 +16,12 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
   }, [status]);
   return <Pressable accessibilityRole="button" accessibilityLabel={status || label} hitSlop={10}
     style={s.copy} onPress={async () => {
-      const ok = await Clipboard.setStringAsync(text).catch(() => false);
-      setStatus(ok ? 'Copied' : 'Copy failed');
+      try {
+        await navigator.clipboard.writeText(text);
+        setStatus('Copied');
+      } catch {
+        setStatus('Copy failed');
+      }
     }}>
     {status === 'Copied' ? <Check size={16} color={color.lime} /> : status ?
       <Text style={s.caption}>{status}</Text> : <Copy size={15} color={color.muted} />}
@@ -37,16 +39,16 @@ const peaks = [4, 8, 6, 15, 23, 12, 29, 45, 24, 15, 35, 57, 32, 19, 39, 21, 14, 
 export function Signal({ level }: { level?: number }) {
   const live = level !== undefined;
   const height = live ? 100 : 236;
-  return <Svg viewBox={`0 0 320 ${height}`} width="100%" height={height}>
-    {!live && [70, 92, 114].map((r, i) => <Circle key={r} cx="160" cy="118" r={r}
+  return <svg viewBox={`0 0 320 ${height}`} width="100%" height={height} aria-hidden="true">
+    {!live && [70, 92, 114].map((r, i) => <circle key={r} cx="160" cy="118" r={r}
       stroke={color.lime} strokeOpacity={0.18 - i * 0.05} fill={color.lime} fillOpacity={0.018} />)}
     {peaks.map((peak, i) => {
       const h = live ? 3 + Math.min(43, level * peak) : peak;
       const x = 160 + (i - 10) * 12;
-      return <Line key={i} x1={x} x2={x} y1={height / 2 - h} y2={height / 2 + h}
+      return <line key={i} x1={x} x2={x} y1={height / 2 - h} y2={height / 2 + h}
         stroke={color.lime} strokeWidth={6} strokeLinecap="round" opacity={0.5 + Math.min(i, 20 - i) * 0.05} />;
     })}
-  </Svg>;
+  </svg>;
 }
 
 type ActionProps = {

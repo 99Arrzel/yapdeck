@@ -1,8 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
-import { ActivityIndicator, Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { Camera, Check, ClipboardPaste, Images, Mic, Paperclip, Send, Square, Terminal, Volume2, VolumeX, X } from 'lucide-react-native';
-import * as Speech from 'expo-speech';
-import { randomUUID } from 'expo-crypto';
+import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native-web';
+import { Camera, Check, ClipboardPaste, Images, Mic, Paperclip, Send, Square, Terminal, Volume2, VolumeX, X } from 'lucide-react';
 import { spokenText } from './reply';
 import { CommandPreview, type Invocation } from './CommandPreview';
 import { ContextMeter } from './ContextMeter';
@@ -21,7 +19,6 @@ type Props = {
 const emptyImages: Upload[] = [];
 const inputMin = 44;
 const inputMax = 112;
-const web = Platform.OS === 'web';
 
 function Button({ label, onPress, children, disabled, filled, expanded }: {
   label: string; onPress: () => void; children: ReactNode; disabled?: boolean; filled?: boolean; expanded?: boolean;
@@ -36,7 +33,7 @@ function Button({ label, onPress, children, disabled, filled, expanded }: {
 const Transcript = memo(function Transcript({ committed, partial }: { committed: string; partial: string }) {
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const follow = useRef(true);
-  return <ScrollView ref={scroll} style={styles.transcript} nestedScrollEnabled
+  return <ScrollView ref={scroll} style={styles.transcript}
     onScroll={({ nativeEvent: { contentSize, contentOffset, layoutMeasurement } }) => {
       follow.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 36;
     }} scrollEventThrottle={100}
@@ -55,7 +52,7 @@ export function Voice({ device, thread, offline, blocked, refresh, lock, command
   const [error, setError] = useState('');
   const [reading, setReading] = useState(false);
   const [attachments, setAttachments] = useState(false);
-  const [inputHeight, setInputHeight] = useState(inputMin);
+  const speech = useRef<SpeechSynthesisUtterance>(null);
   const currentDraft = useRef<Prompt | undefined>(undefined);
   const inFlight = useRef(false);
   const input = useRef<ComponentRef<typeof TextInput>>(null);
@@ -70,7 +67,7 @@ export function Voice({ device, thread, offline, blocked, refresh, lock, command
       const images = change.images ?? previous?.images ?? emptyImages;
       const dictated = !!text.trim() && (change.dictated ?? previous?.dictated ?? false);
       if (previous && text === previous.text && images === (previous.images ?? emptyImages) && dictated === previous.dictated) return;
-      if (text || images.length) next = { id: randomUUID(), text, dictated, images: images.length ? images : undefined };
+      if (text || images.length) next = { id: crypto.randomUUID(), text, dictated, images: images.length ? images : undefined };
     }
     currentDraft.current = next;
     if (!!next !== !!previous) lock(!!next || inFlight.current);
@@ -113,9 +110,14 @@ export function Voice({ device, thread, offline, blocked, refresh, lock, command
   useEffect(() => { if (!draft?.text.startsWith('/')) setLiteral(false); }, [draft?.text]);
   const canAttach = !busy && images.length < MAX_IMAGES;
   useLayoutEffect(() => { lock(locked); }, [locked, lock]);
-  useEffect(() => () => { void Speech.stop(); }, []);
+  const cancelSpeech = useCallback(() => {
+    if (!speech.current) return;
+    speech.current = null;
+    window.speechSynthesis.cancel();
+  }, []);
+  useEffect(() => cancelSpeech, [cancelSpeech]);
 
-  const addImages = useCallback((load: (limit: number) => Promise<string[]>) => {
+  const addImages = useCallback((load: (limit: number) => Promise<Blob[]>) => {
     const previous = currentDraft.current?.images ?? emptyImages;
     const limit = MAX_IMAGES - previous.length;
     if (active || inFlight.current) return;
@@ -135,24 +137,23 @@ export function Voice({ device, thread, offline, blocked, refresh, lock, command
   }, [active, run, updateDraft]);
 
   useEffect(() => {
-    if (!web) return;
     const field = input.current as unknown as HTMLTextAreaElement;
     function onPaste(event: ClipboardEvent) {
-      const files = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith('image/'));
-      if (!files.length) return; // Let the textarea handle ordinary text paste.
+      const images = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith('image/'));
+      if (!images.length) return; // Let the textarea handle ordinary text paste.
       event.preventDefault();
-      addImages(async () => files.map(file => URL.createObjectURL(file)));
+      addImages(async () => images);
     }
     field.addEventListener('paste', onPaste);
     return () => field.removeEventListener('paste', onPaste);
   }, [addImages]);
 
   useLayoutEffect(() => {
-    if (!web) return;
+    if (active) return;
     const field = input.current as unknown as HTMLTextAreaElement;
     field.style.height = '0px';
     field.style.height = `${Math.min(inputMax, Math.max(inputMin, field.scrollHeight))}px`;
-  }, [draft?.text]);
+  }, [active, draft?.text]);
 
   function deliver(action: 'ask' | 'stop') {
     if (unavailable || active || inFlight.current) return;
@@ -181,19 +182,51 @@ export function Voice({ device, thread, offline, blocked, refresh, lock, command
     });
   }
 
+  function stopReading() {
+    cancelSpeech();
+    setReading(false);
+  }
+
   function read() {
-    if (reading) {
-      void Speech.stop();
-      setReading(false);
-    } else if (reply) {
-      const spoken = spokenText(reply);
-      if (!spoken) return;
-      setReading(true);
-      Speech.speak(spoken, {
-        onDone: () => setReading(false), onStopped: () => setReading(false),
-        onError: () => { setReading(false); setError('Could not play this reply.'); },
-      });
+    if (speech.current) {
+      stopReading();
+      return;
     }
+    const spoken = spokenText(reply);
+    if (!spoken) return;
+    const synthesis = window.speechSynthesis;
+    if (!synthesis || typeof SpeechSynthesisUtterance === 'undefined') {
+      setError('Read aloud is not available in this browser.');
+      return;
+    }
+    // Some browser voices cut off long utterances. Feed short chunks one at a time.
+    const chunks = spoken.matchAll(/\S.{0,199}(?:\s|$)|\S{1,200}/gsu);
+    function next() {
+      const chunk = chunks.next().value;
+      if (!chunk) {
+        speech.current = null;
+        setReading(false);
+        return;
+      }
+      const utterance = new SpeechSynthesisUtterance(chunk[0]);
+      function failed(showError: boolean) {
+        if (speech.current !== utterance) return;
+        speech.current = null;
+        setReading(false);
+        if (showError) setError('Could not play this reply.');
+      }
+      utterance.onend = () => { if (speech.current === utterance) next(); };
+      utterance.onerror = event => failed(event.error !== 'canceled' && event.error !== 'interrupted');
+      speech.current = utterance;
+      try {
+        synthesis.speak(utterance);
+      } catch {
+        failed(true);
+      }
+    }
+    setError('');
+    setReading(true);
+    next();
   }
 
   return <View style={[s.footer, styles.footer]}>
@@ -226,7 +259,7 @@ export function Voice({ device, thread, offline, blocked, refresh, lock, command
       <ActivityIndicator size="small" color={color.lime} />
       <Text accessibilityLiveRegion="polite" style={s.caption}>{pending}</Text>
     </View>}
-    {!active && !slash && <View style={styles.tools}>
+    {!active && (!slash || reading) && <View style={styles.tools}>
       {thread.busy && !blocked && <Pressable accessibilityRole="button" accessibilityLabel="Stop agent"
         disabled={offline || busy} onPress={() => deliver('stop')}
         style={({ pressed }) => [styles.tool, (offline || busy) && s.disabled, pressed && s.pressed]}>
@@ -287,10 +320,9 @@ export function Voice({ device, thread, offline, blocked, refresh, lock, command
         <Button label="Add photos" expanded={attachments} disabled={!canAttach} onPress={() => setAttachments(open => !open)}>
           {attachments ? <X size={21} color={color.lime} /> : <Paperclip size={21} color={color.muted} />}
         </Button>
-        <TextInput ref={input} multiline submitBehavior="newline" placeholder="Message" accessibilityLabel="Message"
+        <TextInput ref={input} multiline placeholder="Message" accessibilityLabel="Message"
           placeholderTextColor={color.muted} selectionColor={color.lime} editable={!busy} value={draft?.text ?? ''}
-          style={[styles.input, !web && { height: draft?.text ? inputHeight : inputMin }]}
-          onContentSizeChange={web ? undefined : event => setInputHeight(Math.min(inputMax, Math.max(inputMin, event.nativeEvent.contentSize.height)))}
+          style={styles.input}
           onChangeText={text => {
             if (inFlight.current || active) return;
             updateDraft({ text });
@@ -306,7 +338,7 @@ export function Voice({ device, thread, offline, blocked, refresh, lock, command
         setAttachments(false);
         setError('');
         input.current?.blur();
-        if (reading) read();
+        stopReading();
         recorder.start();
       }}>
         <Mic size={21} color={canSend ? color.lime : color.ink} />

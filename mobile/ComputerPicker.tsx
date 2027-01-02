@@ -1,7 +1,6 @@
 import { useRef, useState } from 'react';
-import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Plus } from 'lucide-react-native';
+import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native-web';
+import { Plus } from 'lucide-react';
 import type { Library } from './computers';
 import { Action, color, s } from './ui';
 
@@ -26,7 +25,6 @@ function Button({ label, description, onPress, disabled, tone }: {
 }
 
 export function Computers({ library, dismiss, add, select, rename, remove }: Props) {
-  const insets = useSafeAreaInsets();
   const [edit, setEdit] = useState<Edit | null>(null);
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
@@ -75,11 +73,9 @@ export function Computers({ library, dismiss, add, select, rename, remove }: Pro
   }
 
   return <Modal transparent visible animationType="fade" onRequestClose={close}>
-    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      style={[styles.overlay, { paddingTop: Math.max(12, insets.top) }]}>
+    <View style={[styles.overlay, { paddingTop: 12 }]}>
       <Pressable accessible={false} focusable={false} style={StyleSheet.absoluteFill} onPress={close} disabled={busy} />
-      <View accessibilityViewIsModal aria-modal role="dialog" aria-labelledby="computer-picker-title"
-        style={[styles.sheet, { paddingBottom: Math.max(20, insets.bottom) }]}>
+      <View aria-labelledby="computer-picker-title" style={styles.sheet}>
         <View style={s.between}>
           <Text nativeID="computer-picker-title" accessibilityRole="header" style={styles.heading}>Computers</Text>
           <Button label="Cancel" onPress={close} disabled={busy} />
@@ -135,7 +131,7 @@ export function Computers({ library, dismiss, add, select, rename, remove }: Pro
         {!!error && <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={s.error}>{error}</Text>}
         {!target && <Action label="Add computer" icon={<Plus color={color.ink} size={20} />} onPress={add} disabled={busy} />}
       </View>
-    </KeyboardAvoidingView>
+    </View>
   </Modal>;
 }
 

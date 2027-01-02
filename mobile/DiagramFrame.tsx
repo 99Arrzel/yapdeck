@@ -1,24 +1,24 @@
-import { useMemo, useRef } from 'react';
-import { StyleSheet, View } from 'react-native';
-import { WebView } from 'react-native-webview';
+import { useLayoutEffect, useRef } from 'react';
 import type { DiagramFrameProps } from './Diagrams';
 
 export default function DiagramFrame({ uri, onLoad, onMessage, onError }: DiagramFrameProps) {
-  const webView = useRef<WebView<unknown>>(null);
-  const source = useMemo(() => ({ uri }), [uri]);
-  return <View style={styles.offscreen} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-    <WebView<unknown> ref={webView} source={source} mixedContentMode="never" domStorageEnabled={false}
-      allowFileAccess={false} javaScriptCanOpenWindowsAutomatically={false} setSupportMultipleWindows={false}
-      fraudulentWebsiteWarningEnabled={false} thirdPartyCookiesEnabled={false} sharedCookiesEnabled={false}
-      // The library opens non-whitelisted URLs externally; filter every navigation ourselves instead.
-      originWhitelist={['*']} onShouldStartLoadWithRequest={event => event.url === uri}
-      onLoad={event => {
-        if (event.nativeEvent.url === uri) onLoad(data => webView.current?.postMessage(data));
-        else onError();
-      }}
-      onMessage={event => { if (event.nativeEvent.url === uri) onMessage(event.nativeEvent.data); }}
-      onError={onError} onHttpError={onError} onContentProcessDidTerminate={onError} onRenderProcessGone={onError} />
-  </View>;
-}
+  const iframe = useRef<HTMLIFrameElement>(null);
+  useLayoutEffect(() => {
+    function receive(event: MessageEvent) {
+      if (event.origin === 'null' && event.source === iframe.current?.contentWindow && typeof event.data === 'string') {
+        onMessage(event.data);
+      }
+    }
+    window.addEventListener('message', receive);
+    return () => window.removeEventListener('message', receive);
+  }, [onMessage]);
 
-const styles = StyleSheet.create({ offscreen: { position: 'absolute', top: 0, left: 0, width: 1, height: 1, opacity: 0 } });
+  return <iframe ref={iframe} src={uri} sandbox="allow-scripts" title="Mermaid renderer" aria-hidden="true" tabIndex={-1}
+    referrerPolicy="no-referrer" style={{ position: 'absolute', top: 0, left: 0, width: 1, height: 1,
+      opacity: 0, border: 0, pointerEvents: 'none' }}
+    onLoad={() => {
+      const target = iframe.current?.contentWindow;
+      // The sandboxed child has an opaque origin, so its WindowProxy is the address.
+      if (target) onLoad(data => target.postMessage(data, '*'));
+    }} onError={onError} />;
+}

@@ -46,6 +46,9 @@ test('a session alert targets its own computer, never the active one by default'
   const hash = async (value: string) => createHash('sha256').update(value).digest('hex');
   const source = await hash(await hash(laptop.token));
   expect(await alertComputer({ id, source }, both, hash)).toBe(laptop.origin);
+  const browser = { ...laptop, token: `web:${source}` };
+  expect(await alertComputer({ id, source }, [pc, browser], hash)).toBe(laptop.origin);
+  expect(await alertComputer({ id, source }, [{ ...browser, token: `web:${'0'.repeat(64)}` }], hash)).toBeUndefined();
   expect(await alertComputer({ id, origin: pc.origin }, both, hash)).toBe(pc.origin);
   expect(await alertComputer({ id, source }, [pc], hash)).toBeUndefined();
   expect(await alertComputer({ id, origin: laptop.origin }, [pc], hash)).toBeUndefined();

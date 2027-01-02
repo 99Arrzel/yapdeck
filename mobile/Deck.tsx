@@ -1,7 +1,6 @@
 import { type ComponentRef, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Bell, BellRing, Check, ChevronDown, ChevronLeft, Clock3, Ellipsis, Monitor, Radio, Settings, X } from 'lucide-react-native';
+import { ActivityIndicator, Keyboard, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native-web';
+import { Bell, BellRing, Check, ChevronDown, ChevronLeft, Clock3, Ellipsis, Monitor, Radio, Settings, X } from 'lucide-react';
 import { OMP_SPACE, type Pairing, type Prompt, type Session, type Space, type Thread } from '../shared';
 import { post } from './api';
 import type { Computer } from './computers';
@@ -100,14 +99,14 @@ export function Deck({ device, computers, requested, handled, selectComputer }: 
   requested?: { origin: string; id: string }; handled: () => void;
   selectComputer: (origin: string) => Promise<void>;
 }) {
-  const insets = useSafeAreaInsets();
   const { width, fontScale } = useWindowDimensions();
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   useEffect(() => {
-    if (Platform.OS !== 'ios') return;
-    const show = Keyboard.addListener('keyboardWillShow', () => setKeyboardOpen(true));
-    const hide = Keyboard.addListener('keyboardWillHide', () => setKeyboardOpen(false));
-    return () => { show.remove(); hide.remove(); };
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const resize = () => setKeyboardOpen(viewport.height < window.innerHeight - 100);
+    viewport.addEventListener('resize', resize);
+    return () => viewport.removeEventListener('resize', resize);
   }, []);
   const [selection, select] = useState<{ id: string; fresh: boolean }>();
   const [options, setOptions] = useState<Session>();
@@ -230,8 +229,7 @@ export function Deck({ device, computers, requested, handled, selectComputer }: 
     setNotice('');
   }
 
-  return <KeyboardAvoidingView style={s.frame} behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    keyboardVerticalOffset={insets.top}>
+  return <View style={s.frame}>
     <View style={[s.header, compact && styles.keyboardHeader]}>
       <View style={styles.brand}>
         {inSession && <Pressable accessibilityRole="button" accessibilityLabel="Back to sessions"
@@ -327,7 +325,7 @@ export function Deck({ device, computers, requested, handled, selectComputer }: 
           summary ? 'Loading the conversation from your workstation.' : 'Go back to choose another session.'}</Text>
       </View>}
     </>}
-  </KeyboardAvoidingView>;
+  </View>;
 }
 
 function Conversation({ live, wrap, ...props }: Parameters<typeof Chat>[0] & { live: boolean; wrap: boolean }) {

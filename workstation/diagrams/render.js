@@ -1,6 +1,5 @@
 (() => {
-  const preview = 'http://localhost:8081';
-  const native = window.parent === window ? window.ReactNativeWebView : null;
+  const parentOrigin = location.origin;
   const root = document.getElementById('diagram-root');
   const mermaid = window.mermaid;
   const maxSource = 24_000;
@@ -21,9 +20,7 @@
   mermaid.initialize({ ...settings, secure: ['secure', ...Object.keys(settings)] });
 
   function reply(message) {
-    const data = JSON.stringify(message);
-    if (native) native.postMessage(data);
-    else window.parent.postMessage(data, preview);
+    window.parent.postMessage(JSON.stringify(message), parentOrigin);
   }
 
   async function toPng(markup) {
@@ -75,7 +72,7 @@
 
   let busy = false;
   async function receive(event) {
-    if (native ? event.source !== null : event.source !== window.parent || event.origin !== preview) return;
+    if (event.source !== window.parent || event.origin !== parentOrigin) return;
     if (typeof event.data !== 'string') return;
     let message;
     try { message = JSON.parse(event.data); } catch { return; }
@@ -107,5 +104,4 @@
   }
 
   window.addEventListener('message', receive);
-  if (native) document.addEventListener('message', receive); // Android dispatches here instead of window.
 })();

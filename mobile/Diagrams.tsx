@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native-web';
 import type { Pairing } from '../shared';
 import DiagramFrame from './DiagramFrame';
 import { color, s } from './ui';
@@ -109,7 +109,7 @@ class RenderQueue {
 const Queue = createContext<RenderQueue | null>(null);
 
 export function DiagramProvider({ device, children }: { device: Pairing; children: ReactNode }) {
-  return <RendererProvider key={device.origin} uri={`${device.origin}/diagrams/`}>
+  return <RendererProvider key={device.origin} uri={`${location.origin}/diagrams/`}>
     {children}
   </RendererProvider>;
 }
@@ -151,6 +151,5 @@ const styles = StyleSheet.create({
   sourceButton: { alignSelf: 'flex-start', minHeight: 32, justifyContent: 'center' },
   sourceLabel: { color: color.lime, fontSize: 13, fontWeight: '600' },
   sourceBox: { backgroundColor: color.bg, borderRadius: 8 },
-  source: { color: color.white, fontSize: 12, lineHeight: 18, padding: 10,
-    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace' },
+  source: { color: color.white, fontSize: 12, lineHeight: 18, padding: 10, fontFamily: 'monospace' },
 });

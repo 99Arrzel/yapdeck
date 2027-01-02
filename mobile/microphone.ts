@@ -1,15 +1,52 @@
-import { AudioModule, requestRecordingPermissionsAsync, setAudioModeAsync, type AudioStream } from 'expo-audio';
-import { AppState } from 'react-native';
 import { SAMPLE_RATE } from '../shared';
 
 const INTERRUPTED = 'Microphone recording was interrupted.';
 const STALL_MS = 1500;
-const MIN_BATCH_BYTES = SAMPLE_RATE * 2 * 0.06;
-// Expo deactivates the session 100 ms after stop without checking for another AudioStream.
-const RESTART_DELAY_MS = 125;
+const BLOCK_FRAMES = SAMPLE_RATE / 100;
+const BATCH_BYTES = BLOCK_FRAMES * 2 * 8;
 let inUse = false;
-let restartAt = 0;
-let restorePlayback: Promise<void> | undefined;
+
+const PROCESSOR = `
+class MicrophonePcm extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.remaining = sampleRate;
+    this.sum = 0;
+    this.block = new DataView(new ArrayBuffer(${BLOCK_FRAMES * 2}));
+    this.offset = 0;
+  }
+
+  process(inputs) {
+    const mono = inputs[0][0];
+    if (!mono) return true;
+    for (let i = 0; i < mono.length; i++) {
+      // Weight by the time each input sample covers, preserving phase across renders.
+      // Integer rate units keep 44.1 kHz -> 16 kHz exact across any number of quanta.
+      const value = mono[i];
+      let time = ${SAMPLE_RATE};
+      while (time >= this.remaining) {
+        this.sum += value * this.remaining;
+        const pcm = Math.max(-1, Math.min(1, this.sum / sampleRate));
+        this.block.setInt16(this.offset, Math.round(pcm * (pcm < 0 ? 32768 : 32767)), true);
+        this.offset += 2;
+        if (this.offset === this.block.byteLength) {
+          const buffer = this.block.buffer;
+          this.port.postMessage(buffer, [buffer]);
+          this.block = new DataView(new ArrayBuffer(${BLOCK_FRAMES * 2}));
+          this.offset = 0;
+        }
+        time -= this.remaining;
+        this.remaining = sampleRate;
+        this.sum = 0;
+      }
+      this.sum += value * time;
+      this.remaining -= time;
+    }
+    return true;
+  }
+}
+registerProcessor('yapdeck-microphone-pcm', MicrophonePcm);
+`;
 
 export async function openMicrophone(
   samples: (pcm: ArrayBuffer) => void,
@@ -18,63 +55,60 @@ export async function openMicrophone(
 ): Promise<() => void> {
   signal.throwIfAborted();
   if (inUse) throw new Error('The microphone is already in use.');
-  if (!AudioModule.AudioStream) throw new Error('Live microphone capture requires an up-to-date SDK 58 app.');
+  if (!window.isSecureContext) throw new Error('Microphone access requires HTTPS or localhost.');
+  if (!navigator.mediaDevices?.getUserMedia || typeof AudioContext === 'undefined' || typeof AudioWorkletNode === 'undefined') {
+    throw new Error('This browser does not support live microphone capture.');
+  }
+  const context = new AudioContext();
   inUse = true;
 
+  // Use the constructor so browsers with AudioWorklet but without Promise.withResolvers can record.
   return new Promise<() => void>((resolve, reject) => {
-    let stream: AudioStream | undefined;
-    let starting = true;
     let closed = false;
-    let lastSamplesAt = 0;
+    let requestingPermission = false;
+    let source: MediaStreamAudioSourceNode | undefined;
+    let filter: BiquadFilterNode | undefined;
+    let worklet: AudioWorkletNode | undefined;
+    let moduleUrl: string | undefined;
+    let track: MediaStreamTrack | undefined;
     let watchdog: number | undefined;
-    let shortBlocks: ArrayBuffer[] | undefined;
-    let pendingBytes = 0;
-    const subscriptions: { remove(): void }[] = [];
+    let lastBlockAt = 0;
+    let mutedAt: number | undefined;
+    // Aggregate on the caller's thread so stopping can flush its partial batch synchronously.
+    let batch = new Uint8Array(BATCH_BYTES);
+    let filled = 0;
 
-    function flush() {
-      const blocks = shortBlocks;
-      if (!blocks) return;
-      const size = pendingBytes;
-      shortBlocks = undefined;
-      pendingBytes = 0;
-      if (blocks.length === 1) return samples(blocks[0]);
-      const pcm = new Uint8Array(size);
-      let offset = 0;
-      for (const block of blocks) {
-        pcm.set(new Uint8Array(block), offset);
-        offset += block.byteLength;
-      }
-      samples(pcm.buffer);
+    function revokeModuleUrl() {
+      if (moduleUrl === undefined) return;
+      URL.revokeObjectURL(moduleUrl);
+      moduleUrl = undefined;
     }
 
-    function release() {
-      try {
-        if (!stream) return;
-        try {
-          stream.stop();
-        } finally {
-          restartAt = performance.now() + RESTART_DELAY_MS;
-          stream.release();
-          stream = undefined;
-          // AudioStream switches AVAudioSession to record-only; restore reply playback.
-          restorePlayback = setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true })
-            .catch(error => console.warn('Could not restore audio playback.', error));
-        }
-      } finally {
-        inUse = false;
-      }
-    }
-
-    function close(keepTail: boolean) {
+    function close(flush: boolean) {
       if (closed) return;
       closed = true;
       signal.removeEventListener('abort', abort);
+      document.removeEventListener('visibilitychange', visibilityChanged);
       clearInterval(watchdog);
-      for (const subscription of subscriptions) subscription.remove();
-      // Calling native stop/release during async start can race the engine's creation.
-      if (!starting) release();
-      if (keepTail) flush();
-      else shortBlocks = undefined;
+      context.onstatechange = null;
+      if (worklet) {
+        worklet.port.onmessage = null;
+        worklet.port.close();
+        worklet.onprocessorerror = null;
+        worklet.disconnect();
+      }
+      source?.disconnect();
+      filter?.disconnect();
+      if (track) {
+        track.onended = track.onmute = track.onunmute = null;
+        track.stop();
+      }
+      revokeModuleUrl();
+      if (context.state !== 'closed') {
+        void context.close().catch(error => console.warn('Could not close the microphone audio context.', error));
+      }
+      if (!requestingPermission) inUse = false;
+      if (flush && filled) samples(batch.buffer.slice(0, filled));
     }
 
     function abort() {
@@ -82,61 +116,97 @@ export async function openMicrophone(
       reject(signal.reason);
     }
 
-    function interrupt(reason = INTERRUPTED) {
+    function interrupt() {
       if (closed) return;
-      close(!starting);
-      if (starting) reject(new Error(reason));
-      else interrupted(reason);
+      close(true);
+      interrupted(INTERRUPTED);
+    }
+
+    function visibilityChanged() {
+      if (document.visibilityState === 'hidden') interrupt();
+    }
+
+    async function getMedia() {
+      requestingPermission = true;
+      try {
+        const media = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: { ideal: 1 } } });
+        if (closed) {
+          for (const input of media.getTracks()) input.stop();
+        } else {
+          [track] = media.getAudioTracks();
+        }
+        return media;
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'NotAllowedError') {
+          throw new Error('Microphone access was denied.');
+        }
+        throw error;
+      } finally {
+        requestingPermission = false;
+        if (closed) inUse = false;
+      }
+    }
+
+    async function loadWorklet() {
+      moduleUrl = URL.createObjectURL(new Blob([PROCESSOR], { type: 'text/javascript' }));
+      try {
+        await context.audioWorklet.addModule(moduleUrl);
+      } finally {
+        revokeModuleUrl();
+      }
     }
 
     async function start() {
       try {
-        const permission = await requestRecordingPermissionsAsync();
+        // Resume before any await, while the record button's user activation is still in effect.
+        const [, media] = await Promise.all([context.resume(), getMedia(), loadWorklet()]);
         if (closed) return;
-        if (!permission.granted) throw new Error('Microphone access was denied.');
-        if (restorePlayback) await restorePlayback;
-        const wait = restartAt - performance.now();
-        if (wait > 0 && !closed) await new Promise<void>(ready => setTimeout(ready, wait));
-        if (closed) return;
-        // The system permission sheet itself can temporarily make the app inactive.
-        if (AppState.currentState === 'background') throw new Error(INTERRUPTED);
-
-        const native = new AudioModule.AudioStream({ sampleRate: SAMPLE_RATE, channels: 1, encoding: 'int16' });
-        stream = native;
-        subscriptions.push(native.addListener('audioStreamBuffer', ({ data, sampleRate, channels }) => {
+        if (document.visibilityState === 'hidden' || track?.readyState !== 'live' || context.state !== 'running') {
+          throw new Error(INTERRUPTED);
+        }
+        worklet = new AudioWorkletNode(context, 'yapdeck-microphone-pcm', {
+          channelCount: 1, channelCountMode: 'explicit', outputChannelCount: [1],
+        });
+        worklet.onprocessorerror = interrupt;
+        worklet.port.onmessage = ({ data }: MessageEvent<ArrayBuffer>) => {
           if (closed) return;
-          if (sampleRate !== SAMPLE_RATE || channels !== 1) {
-            interrupt('The microphone did not provide 16 kHz mono audio.');
-            return;
+          lastBlockAt = performance.now();
+          batch.set(new Uint8Array(data), filled);
+          filled += data.byteLength;
+          if (filled === batch.byteLength) {
+            const pcm = batch.buffer;
+            batch = new Uint8Array(BATCH_BYTES);
+            filled = 0;
+            samples(pcm);
           }
-          lastSamplesAt = performance.now();
-          // Most native taps already deliver ~100 ms. Only combine shorter hardware blocks.
-          if (!shortBlocks && data.byteLength >= MIN_BATCH_BYTES) return samples(data);
-          (shortBlocks ??= []).push(data);
-          pendingBytes += data.byteLength;
-          if (pendingBytes >= MIN_BATCH_BYTES) flush();
-        }));
-        subscriptions.push(native.addListener('audioStreamStatus', ({ isStreaming }) => {
-          if (!isStreaming) interrupt();
-        }));
-        subscriptions.push(AppState.addEventListener('change', state => {
-          if (state !== 'active') interrupt();
-        }));
-        await native.start();
-        if (closed) return;
-        if (!native.isStreaming) throw new Error(INTERRUPTED);
-        lastSamplesAt = performance.now();
-        // Expo does not emit an AudioStream status event for every OS/route interruption.
-        watchdog = setInterval(() => {
-          if (performance.now() - lastSamplesAt > STALL_MS) interrupt();
+        };
+        source = context.createMediaStreamSource(media);
+        if (context.sampleRate > SAMPLE_RATE) {
+          filter = context.createBiquadFilter();
+          filter.type = 'lowpass';
+          filter.frequency.value = 0.45 * SAMPLE_RATE;
+          filter.Q.value = -3;
+          source.connect(filter).connect(worklet);
+        } else {
+          source.connect(worklet);
+        }
+        // Keep the worklet clocked without playing the mic: the processor's output is silence.
+        worklet.connect(context.destination);
+        context.onstatechange = () => { if (context.state !== 'running') interrupt(); };
+        document.addEventListener('visibilitychange', visibilityChanged);
+        track.onended = interrupt;
+        track.onmute = () => { mutedAt = performance.now(); };
+        track.onunmute = () => { mutedAt = undefined; };
+        lastBlockAt = performance.now();
+        if (track.muted) mutedAt = lastBlockAt;
+        watchdog = window.setInterval(() => {
+          const now = performance.now();
+          if (now - lastBlockAt > STALL_MS || (mutedAt !== undefined && now - mutedAt > STALL_MS)) interrupt();
         }, STALL_MS / 3);
         resolve(() => close(true));
       } catch (error) {
         close(false);
         reject(error);
-      } finally {
-        starting = false;
-        if (closed) release();
       }
     }
 

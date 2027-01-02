@@ -93,7 +93,7 @@ export function useRecorder(device: Pairing, onTranscript: (text: string) => voi
     function samples(pcm: ArrayBuffer) {
       if (signal.aborted || !pcm.byteLength) return;
       bytes += pcm.byteLength;
-      // Bound unsent audio even on native WebSockets without bufferedAmount.
+      // Include both buffered frames and audio the bridge hasn't acknowledged.
       if (bytes - acknowledged > 10 * bytesPerSecond) return end(false, connectionError);
       if (connected) send(pcm);
       else pending.push(pcm);

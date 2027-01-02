@@ -1,7 +1,6 @@
 import { useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Check, ChevronLeft, Folder, Plus, UserRound } from 'lucide-react-native';
-import { randomUUID } from 'expo-crypto';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native-web';
+import { Check, ChevronLeft, Folder, Plus, UserRound } from 'lucide-react';
 import type { Pairing, Space } from '../shared';
 import { post } from './api';
 import { Action, color, s } from './ui';
@@ -51,7 +50,7 @@ export function NewSession({ device, space, spaceLabel, profiles, offline, onClo
       const key = JSON.stringify([folderId, profile]);
       const ids = attempts.current ??= new Map();
       let requestId = ids.get(key);
-      if (!requestId) ids.set(key, requestId = randomUUID());
+      if (!requestId) ids.set(key, requestId = crypto.randomUUID());
       const { id } = await post<{ id: string }>(device, '/sessions', { spaceId: space.id, folderId, profile, requestId });
       onCreated(id);
     } catch (error) {

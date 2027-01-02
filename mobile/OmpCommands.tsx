@@ -1,11 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator, FlatList, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable,
+  ActivityIndicator, FlatList, Keyboard, Modal, Pressable,
   ScrollView, SectionList, StyleSheet, Text, TextInput, useWindowDimensions, View,
-} from 'react-native';
-import { Check, ChevronLeft, ChevronRight, Cpu, Plus, RotateCw, Search, X } from 'lucide-react-native';
-import { randomUUID } from 'expo-crypto';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+} from 'react-native-web';
+import { Check, ChevronLeft, ChevronRight, Cpu, Plus, RotateCw, Search, X } from 'lucide-react';
 import { acceptsArguments, type CommandCatalog, type CommandResult, type ModelChoice, type Pairing, type SlashCommand, type Thread } from '../shared';
 import { loadCommands, post } from './api';
 import { color, s } from './ui';
@@ -126,7 +124,6 @@ export function OmpCommands(props: Props) {
 }
 
 function CommandSheet({ device, thread, offline, initial, dismiss, sent }: Props) {
-  const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
   const [pages, setPages] = useState<Page[]>(() => {
     const root: Page[] = [{ kind: 'home' }];
@@ -250,7 +247,7 @@ function CommandSheet({ device, thread, offline, initial, dismiss, sent }: Props
       const key = JSON.stringify([name, args]);
       const ids = attempts.current ??= new Map();
       let requestId = ids.get(key);
-      if (!requestId) ids.set(key, requestId = randomUUID());
+      if (!requestId) ids.set(key, requestId = crypto.randomUUID());
       result = await post<CommandResult>(device, `${path}/command`, { requestId, name, args });
     } catch (cause) {
       setError((cause as Error).message);
@@ -447,10 +444,10 @@ function CommandSheet({ device, thread, offline, initial, dismiss, sent }: Props
 
   const sheetHeight = page.kind === 'effort' ? 330 : page.kind === 'review' ? 430 : page.kind === 'home' ? 620 : 720;
   return <Modal transparent visible animationType="fade" onRequestClose={cancel}>
-    <KeyboardAvoidingView style={styles.overlay} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <View style={styles.overlay}>
       <Pressable accessible={false} style={StyleSheet.absoluteFill} onPress={cancel} disabled={sending} />
-      <View accessibilityViewIsModal testID="omp-controls"
-        style={[styles.sheet, { height: Math.min(height * 0.9, sheetHeight), paddingBottom: Math.max(16, insets.bottom) }]}>
+      <View testID="omp-controls"
+        style={[styles.sheet, { height: Math.min(height * 0.9, sheetHeight), paddingBottom: 16 }]}>
         <View style={styles.handle} />
         <View style={s.row}>
           {pages.length > 1 && <Pressable accessibilityRole="button" accessibilityLabel="Back" testID="omp-command-back"
@@ -465,11 +462,11 @@ function CommandSheet({ device, thread, offline, initial, dismiss, sent }: Props
         {!!unavailable && <Text accessibilityLiveRegion="polite" style={[styles.status, offline && styles.error]}>{unavailable}</Text>}
         {content()}
       </View>
-    </KeyboardAvoidingView>
+    </View>
   </Modal>;
 }
 
-const mono = Platform.OS === 'ios' ? 'Menlo' : 'monospace';
+const mono = 'monospace';
 const styles = StyleSheet.create({
   overlay: { flex: 1, justifyContent: 'flex-end', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.64)' },
   sheet: { width: '100%', maxWidth: 610, flexShrink: 1, paddingHorizontal: 18, paddingTop: 8, gap: 10,

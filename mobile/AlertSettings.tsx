@@ -1,10 +1,9 @@
-import { useRef, useState } from 'react';
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Check, Monitor, Smartphone } from 'lucide-react-native';
+import { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native-web';
+import { Check, Monitor, Smartphone } from 'lucide-react';
 import { alertEvents, type Activity, type AlertChannel, type AlertPreferences } from '../shared';
 import type { Computer } from './computers';
-import { changeAlerts } from './alerts';
+import { prepareAlerts } from './alerts';
 import { post, type Snapshot } from './api';
 import { color, s } from './ui';
 
@@ -18,7 +17,19 @@ const track = { true: color.lime, false: color.line };
 type Props = { device: Computer; state: Snapshot; offline: boolean; refresh: () => void; dismiss: () => void };
 
 export function AlertSettings({ device, state, offline, refresh, dismiss }: Props) {
-  const insets = useSafeAreaInsets();
+  const [setup, setSetup] = useState<Awaited<ReturnType<typeof prepareAlerts>>>();
+  const [setupError, setSetupError] = useState('');
+  useEffect(() => {
+    if (offline) return;
+    let disposed = false;
+    setSetupError('');
+    void prepareAlerts(device).then(result => {
+      if (!disposed) setSetup(result);
+    }, error => {
+      if (!disposed) setSetupError(error.message);
+    });
+    return () => { disposed = true; };
+  }, [device, offline, state.pushId]);
   const [settings, setSettings] = useState(state.alerts);
   const [busy, setBusy] = useState('');
   const [notice, setNotice] = useState('');
@@ -74,7 +85,7 @@ export function AlertSettings({ device, state, offline, refresh, dismiss }: Prop
   return <Modal transparent visible animationType="fade" onRequestClose={close}>
     <View style={styles.overlay}>
       <Pressable accessibilityLabel="Dismiss notifications" style={StyleSheet.absoluteFill} onPress={close} />
-      <View style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+      <View style={[styles.sheet, { paddingBottom: 16 }]}>
         <View style={[s.between, styles.header]}>
           <Text accessibilityRole="header" style={styles.title}>Notifications</Text>
           <Pressable accessibilityRole="button" disabled={!!busy} style={styles.button} onPress={close}>
@@ -83,6 +94,14 @@ export function AlertSettings({ device, state, offline, refresh, dismiss }: Prop
         </View>
         <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
           <Text style={s.muted}>All live sessions on {device.name}. Changes save automatically for this computer only.</Text>
+          {!!setupError && <Text style={s.muted}>{setupError}</Text>}
+          {setup && (!state.push || setup.id !== state.pushId) && <View style={s.card}>
+            {state.push && <Text style={s.muted}>Your existing alerts stay connected until the new subscription passes a test.</Text>}
+            <Pressable accessibilityRole="button" style={styles.button} disabled={disabled}
+              onPress={() => run('Linking notifications…', setup.enable)}>
+              <Text style={styles.link}>{state.push ? 'Move alerts to this app' : 'Enable notifications'}</Text>
+            </Pressable>
+          </View>}
           <View style={styles.group}>
             <View style={[styles.row, styles.devices]}>
               <Text style={[styles.flex, s.label]}>DELIVER TO</Text>
@@ -125,11 +144,11 @@ export function AlertSettings({ device, state, offline, refresh, dismiss }: Prop
               value={settings.quietAtDesk} onValueChange={quietAtDesk => save({ ...settings, quietAtDesk })} />
           </View>}
           {!state.desktopAvailable && <Text style={s.muted}>PC alerts require a Linux desktop session with notify-send.</Text>}
-          {!state.push ? <Pressable accessibilityRole="button" style={[styles.button, s.card]} disabled={disabled}
-            onPress={() => run('Opening setup…', () => changeAlerts(device, true))}>
-            <Text style={styles.link}>Set up iPhone alerts</Text>
-          </Pressable> : <Pressable accessibilityRole="button" disabled={disabled} style={styles.button}
-            onPress={() => unlink ? run('Disconnecting…', () => changeAlerts(device, false)) : setUnlink(true)}>
+          {state.push && <Pressable accessibilityRole="button" disabled={disabled} style={styles.button}
+            onPress={() => unlink ? run('Disconnecting…', async () => {
+              await post(device, '/alerts', { push: null });
+              return 'iPhone alerts disconnected.';
+            }) : setUnlink(true)}>
             <Text style={[s.muted, unlink && styles.danger]}>{unlink ? 'Confirm removal of iPhone alerts' : 'Disconnect iPhone alerts'}</Text>
           </Pressable>}
         </ScrollView>

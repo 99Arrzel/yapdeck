@@ -1,6 +1,6 @@
 import type { ServerWebSocket, WebSocketHandler } from 'bun';
 import { SAMPLE_RATE, type DictationEvent } from '../shared';
-import { authorize, phone } from './auth';
+import { authorize, credential, phone } from './auth';
 import { Dictation } from './dictation';
 
 type Stream = {
@@ -11,7 +11,7 @@ type Stream = {
   finishing: boolean;
   lastAudio: number;
 };
-type State = { stream?: Stream; timer?: ReturnType<typeof setTimeout> };
+type State = { cookie?: string; stream?: Stream; timer?: ReturnType<typeof setTimeout> };
 type Socket = ServerWebSocket<State>;
 let active: Socket | undefined;
 
@@ -37,9 +37,10 @@ function fail(ws: Socket, message: string) {
 }
 
 function begin(ws: Socket, token: string | Buffer) {
-  // The first frame authenticates both web and native clients without putting
-  // credentials in the WebSocket URL, access logs or subprotocol headers.
-  const device = typeof token === 'string' && /^[a-f0-9]{64}$/.test(token) && authorize(token);
+  // Authenticate the first frame without putting secrets in the WebSocket URL.
+  const key = typeof token === 'string' && credential(token, ws.data.cookie);
+  delete ws.data.cookie;
+  const device = key && authorize(key);
   if (!device) return fail(ws, 'Access revoked. Pair again.');
   if (active) fail(active, 'Another dictation started.');
   active = ws;

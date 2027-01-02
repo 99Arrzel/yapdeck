@@ -1,8 +1,7 @@
-import { createHash } from 'node:crypto';
 import type { Activity, Session } from '../shared';
 import { ActivityTracker } from './activity';
 import { accepts, atDesk, defaults, desktopAvailable, notifyDesktop } from './alertRules';
-import { phone, setPush, type Phone } from './auth';
+import { phone, setPush, sourceTag, type Phone } from './auth';
 import { deliver, testTarget } from './push';
 import { sessions } from './sessions';
 
@@ -40,7 +39,7 @@ async function dispatch(device: Phone, session: Session, event: Activity, isActi
   if (mobile && device.push) {
     // The opaque routing tag identifies this pairing without sending a host,
     // the credential or the stored verifier through the notification service.
-    const source = createHash('sha256').update(device.digest).digest('hex');
+    const source = sourceTag(device);
     if (await deliver(device.push, { ...alert, source }) === 'expired') setPush(device);
   }
 }

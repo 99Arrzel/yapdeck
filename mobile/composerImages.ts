@@ -1,78 +1,95 @@
-import * as Clipboard from 'expo-clipboard';
-import { File, Paths } from 'expo-file-system';
-import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
-import * as ImagePicker from 'expo-image-picker';
-import { Platform } from 'react-native';
 import { MAX_IMAGE_CHARS, MAX_IMAGES, type Upload } from '../shared';
 
 const maxSide = 1920;
-const maxChars = Math.floor(MAX_IMAGE_CHARS / MAX_IMAGES);
-const options = { mediaTypes: ['images'], exif: false } satisfies ImagePicker.ImagePickerOptions;
+const maxBytes = Math.floor(MAX_IMAGE_CHARS / MAX_IMAGES / 4) * 3;
+const mimeType = 'image/jpeg';
 
-export async function pickImages(source: 'camera' | 'library', limit: number): Promise<string[]> {
-  if (source === 'camera' && Platform.OS !== 'web') {
-    const { granted } = await ImagePicker.requestCameraPermissionsAsync();
-    if (!granted) throw new Error('Camera access was denied.');
-  }
-  try {
-    // On web the picker must open directly from the button press, before any await.
-    const result = source === 'camera'
-      ? await ImagePicker.launchCameraAsync({ ...options, cameraType: ImagePicker.CameraType.back })
-      : await ImagePicker.launchImageLibraryAsync({ ...options, allowsMultipleSelection: true, selectionLimit: limit,
-        preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Current });
-    return result.assets?.map(asset => asset.uri) ?? [];
-  } catch {
-    throw new Error(source === 'camera' ? 'Could not open the camera.' : 'Could not open the photo library.');
-  }
-}
-
-export async function pasteImage(): Promise<string[]> {
-  const image = await Clipboard.getImageAsync({ format: 'png' }).catch(() => {
-    throw new Error('Could not read the clipboard. Check clipboard access or choose a photo from your library.');
-  });
-  if (!image) throw new Error('No image was pasted. Copy an image or choose one from your library.');
-  return [image.data];
-}
-
-function removeTemporary(uri: string) {
-  if (Platform.OS === 'web') {
-    if (uri.startsWith('blob:')) URL.revokeObjectURL(uri);
-  } else if (uri.startsWith(Paths.cache.uri.replace(/\/?$/, '/'))) {
-    // The picker/manipulator return app cache files, not the original photos.
-    try { new File(uri).delete(); } catch { /* The OS can still evict the cached file. */ }
-  }
-}
-
-async function jpeg(uri: string): Promise<Upload> {
-  const context = ImageManipulator.manipulate(uri, { maxWidth: maxSide, maxHeight: maxSide });
-  try {
-    const image = await context.renderAsync();
+export function pickImages(source: 'camera' | 'library', limit: number): Promise<File[]> {
+  return new Promise((resolve, reject) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.hidden = true;
+    if (source === 'camera') input.capture = 'environment';
+    else input.multiple = limit > 1;
+    input.addEventListener('change', () => {
+      const files = Array.from(input.files ?? []);
+      input.remove();
+      resolve(files);
+    }, { once: true });
+    input.addEventListener('cancel', () => {
+      input.remove();
+      resolve([]);
+    }, { once: true });
+    document.body.append(input);
     try {
-      // Encode pixels into a new file so location, filenames and camera metadata are never sent.
-      for (const compress of [0.83, 0.62, 0.4]) {
-        const { base64, uri: saved } = await image.saveAsync({ base64: true, format: SaveFormat.JPEG, compress });
-        removeTemporary(saved);
-        if (base64 && base64.length <= maxChars) return { mimeType: 'image/jpeg', data: base64 };
-      }
-      throw new Error('Image exceeds the attachment limit.');
-    } finally {
-      image.release();
+      // Open in the initiating gesture, before any await.
+      if (typeof input.showPicker === 'function') input.showPicker();
+      else input.click();
+    } catch {
+      input.remove();
+      reject(new Error(source === 'camera' ? 'Could not open the camera.' : 'Could not open the photo library.'));
     }
+  });
+}
+
+export async function pasteImage(): Promise<Blob[]> {
+  try {
+    for (const item of await navigator.clipboard.read()) {
+      const type = item.types.find(type => type.startsWith('image/'));
+      if (type) return [await item.getType(type)];
+    }
+  } catch {
+    throw new Error('Could not read the clipboard. Try pasting into the message field or choosing a photo.');
+  }
+  throw new Error('No image was pasted. Copy an image or choose one from your library.');
+}
+
+function base64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error);
+    reader.onload = () => resolve((reader.result as string).slice(`data:${mimeType};base64,`.length));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function jpeg(source: Blob): Promise<Upload> {
+  const image = new Image();
+  const canvas = document.createElement('canvas');
+  const url = URL.createObjectURL(source);
+  try {
+    image.src = url;
+    await image.decode();
+    const scale = Math.min(1, maxSide / Math.max(image.naturalWidth, image.naturalHeight));
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    const context = canvas.getContext('2d', { alpha: false });
+    if (!context) throw new Error('Could not process this image.');
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+
+    // Encode only pixels, never the original filename or metadata.
+    for (const quality of [0.83, 0.62, 0.4]) {
+      const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, mimeType, quality));
+      if (blob?.type === mimeType && blob.size <= maxBytes) {
+        return { mimeType, data: await base64(blob) };
+      }
+    }
+    throw new Error('Image exceeds the attachment limit.');
   } finally {
-    context.release();
+    URL.revokeObjectURL(url);
+    canvas.width = canvas.height = 0;
   }
 }
 
-export async function prepareImages(uris: string[], limit: number) {
+export async function prepareImages(sources: Blob[], limit: number) {
   const images: Upload[] = [];
   let failed = false;
   let i = 0;
-  try {
-    for (; i < uris.length && images.length < limit; i++) {
-      try { images.push(await jpeg(uris[i])); } catch { failed = true; }
-    }
-  } finally {
-    for (const uri of uris) removeTemporary(uri);
+  for (; i < sources.length && images.length < limit; i++) {
+    try { images.push(await jpeg(sources[i])); } catch { failed = true; }
   }
-  return { images, failed, overflow: i < uris.length };
+  return { images, failed, overflow: i < sources.length };
 }

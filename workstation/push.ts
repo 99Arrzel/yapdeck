@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { generateRequestDetails, generateVAPIDKeys, type PushSubscription, type VapidKeys } from 'web-push';
-import { type Phone, type Target, setPush } from './auth';
+import { type Phone, setPush } from './auth';
 import { stateDir } from './paths';
 
 export type Alert = { title: string; body: string; id?: string; source?: string };
@@ -47,29 +47,19 @@ export function webRequest(subscription: PushSubscription, alert: Alert) {
 
 // A provider accepting a push isn't proof that iOS displayed it. Only retire a
 // destination when the provider explicitly reports that it is no longer valid.
-export async function deliver(target: Target, alert: Alert): Promise<'accepted' | 'expired'> {
-  const options = { method: 'POST', signal: AbortSignal.timeout(8500), redirect: 'error' as const };
-  if (typeof target !== 'string') {
-    const request = webRequest(target, alert);
-    const result = await fetch(request.endpoint, {
-      ...options, headers: request.headers, body: request.body as Uint8Array<ArrayBuffer>,
-    });
-    await result.body?.cancel();
-    if (result.status === 410 || result.status === 404) return 'expired';
-    if (!result.ok) throw new Error(`Web Push refused the notification (${result.status}).`);
-  } else {
-    const result = await fetch('https://exp.host/--/api/v2/push/send', {
-      ...options, headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ to: target, sound: 'default', title: alert.title, body: alert.body, data: { id: alert.id, source: alert.source } }),
-    });
-    const { data } = await result.json() as { data?: { status: string; details?: { error?: string } } };
-    if (data?.details?.error === 'DeviceNotRegistered') return 'expired';
-    if (!result.ok || data?.status !== 'ok') throw new Error('Expo refused the notification.');
-  }
+export async function deliver(target: PushSubscription, alert: Alert): Promise<'accepted' | 'expired'> {
+  const request = webRequest(target, alert);
+  const result = await fetch(request.endpoint, {
+    method: 'POST', signal: AbortSignal.timeout(8500), redirect: 'error',
+    headers: request.headers, body: request.body as Uint8Array<ArrayBuffer>,
+  });
+  await result.body?.cancel();
+  if (result.status === 410 || result.status === 404) return 'expired';
+  if (!result.ok) throw new Error(`Web Push refused the notification (${result.status}).`);
   return 'accepted';
 }
 
-export async function testTarget(device: Phone, target: Target, register: boolean) {
+export async function testTarget(device: Phone, target: PushSubscription, register: boolean) {
   try {
     const result = await deliver(target, { title: 'YapDeck', body: 'Test alert · Your workstation can reach this device.' });
     if (result === 'expired') {

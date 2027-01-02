@@ -4,13 +4,18 @@ export type Computer = Pairing & { name: string };
 export type Library = { computers: Computer[]; active: string | null };
 export type AlertLink = { id: string; origin?: string; source?: string };
 
-// A companion link names its origin; native push uses a non-secret pairing tag.
-// Neither may choose an arbitrary URL or fall back to another computer.
+export async function sha256(value: string) {
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+// A notification may select a saved pairing, never an arbitrary URL.
 export async function alertComputer(link: AlertLink, computers: Pairing[], hash: (value: string) => Promise<string>) {
   if (link.origin) return computers.find(c => c.origin === link.origin)?.origin;
   if (link.source) {
     for (const computer of computers) {
-      if (await hash(await hash(computer.token)) === link.source) return computer.origin;
+      const tag = computer.token.startsWith('web:') ? computer.token.slice(4) : await hash(await hash(computer.token));
+      if (tag === link.source) return computer.origin;
     }
     return;
   }
