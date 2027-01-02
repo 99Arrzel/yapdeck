@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native-web';
 import { ScanLine, X } from 'lucide-react';
 import type { Pairing } from './shared';
@@ -101,7 +101,48 @@ const connectStyles = StyleSheet.create({
   secondary: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
 });
 
+// An installed iPhone app can report a visual viewport shorter than the screen
+// even at rest. Only use its measurements to clear an on-screen keyboard.
+function useKeyboardViewport() {
+  const [open, setOpen] = useState(false);
+  useLayoutEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const style = document.documentElement.style;
+    function reset() {
+      style.removeProperty('--keyboard-height-available');
+      style.removeProperty('--keyboard-top');
+      style.removeProperty('--bottom-inset');
+    }
+    const resize = () => {
+      const field = document.activeElement;
+      const editing = field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement;
+      const visible = editing && viewport.scale === 1 && window.innerHeight - viewport.height > 100;
+      if (visible) {
+        style.setProperty('--keyboard-height-available', `${viewport.height}px`);
+        style.setProperty('--keyboard-top', `${Math.max(0, viewport.offsetTop)}px`);
+        style.setProperty('--bottom-inset', '0px');
+      } else reset();
+      setOpen(visible);
+    };
+    viewport.addEventListener('resize', resize);
+    viewport.addEventListener('scroll', resize);
+    document.addEventListener('focusin', resize);
+    document.addEventListener('focusout', resize);
+    resize();
+    return () => {
+      viewport.removeEventListener('resize', resize);
+      viewport.removeEventListener('scroll', resize);
+      document.removeEventListener('focusin', resize);
+      document.removeEventListener('focusout', resize);
+      reset();
+    };
+  }, []);
+  return open;
+}
+
 export default function App() {
+  const keyboardOpen = useKeyboardViewport();
   const [library, setLibrary] = useState<Library>();
   const [picker, setPicker] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -153,7 +194,7 @@ export default function App() {
             setAdding(false);
             setRequest(undefined);
           }} />
-          : <Deck key={device.origin} device={device} computers={() => setPicker(true)}
+          : <Deck key={device.origin} device={device} keyboardOpen={keyboardOpen} computers={() => setPicker(true)}
             requested={picker ? undefined : request} handled={() => setRequest(undefined)} selectComputer={select} />}
     {picker && library && <Computers library={library} dismiss={() => setPicker(false)}
       add={() => { setPicker(false); setAdding(true); }}

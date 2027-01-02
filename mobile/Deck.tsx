@@ -94,20 +94,12 @@ function Chat({ device, thread, composing, blocked, offline, outgoing }: {
   </ScrollView></DiagramProvider>;
 }
 
-export function Deck({ device, computers, requested, handled, selectComputer }: {
-  device: Computer; computers: () => void;
+export function Deck({ device, keyboardOpen, computers, requested, handled, selectComputer }: {
+  device: Computer; keyboardOpen: boolean; computers: () => void;
   requested?: { origin: string; id: string }; handled: () => void;
   selectComputer: (origin: string) => Promise<void>;
 }) {
   const { width, fontScale } = useWindowDimensions();
-  const [keyboardOpen, setKeyboardOpen] = useState(false);
-  useEffect(() => {
-    const viewport = window.visualViewport;
-    if (!viewport) return;
-    const resize = () => setKeyboardOpen(viewport.height < window.innerHeight - 100);
-    viewport.addEventListener('resize', resize);
-    return () => viewport.removeEventListener('resize', resize);
-  }, []);
   const [selection, select] = useState<{ id: string; fresh: boolean }>();
   const [options, setOptions] = useState<Session>();
   const [commands, setCommands] = useState<{ initial?: Invocation; complete?: () => void }>();

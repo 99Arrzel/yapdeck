@@ -87,6 +87,6 @@ export const s = StyleSheet.create({
   compact: { width: 64, flexGrow: 0, flexShrink: 0, backgroundColor: color.raised },
   pressed: { opacity: 0.68 },
   disabled: { opacity: 0.42 },
-  footer: { paddingTop: 12, paddingBottom: 16, gap: 12 },
+  footer: { paddingTop: 12, gap: 12 },
   iconButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 22, backgroundColor: color.panel },
 });

@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { output, project, shellPolicy, staticFiles, versionHeader, versions } from './pwa/layout';
 
 const { outputs: [bundle, ...extra] } = await Bun.build({
-  entrypoints: [join(import.meta.dir, 'pwa/client.js')],
+  entrypoints: [join(project, 'index.ts')],
   target: 'browser',
   minify: true,
   env: 'disable',
